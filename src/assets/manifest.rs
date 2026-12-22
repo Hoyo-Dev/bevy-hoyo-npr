@@ -604,11 +604,8 @@ impl GoldenManifest {
             &mut collector,
         );
 
-        let schema_version = match require_u32(&root, "schema_version", "manifest", &mut collector)
-        {
-            Some(version) => version,
-            None => 0,
-        };
+        let schema_version =
+            require_u32(&root, "schema_version", "manifest", &mut collector).unwrap_or_default();
         if schema_version != MANIFEST_SCHEMA_VERSION {
             collector.push(
                 AssetDiagnosticCode::InvalidConfig,
@@ -1130,19 +1127,17 @@ fn parse_textures(root: &JsonValue, collector: &mut Collector) -> Vec<GoldenText
         if matches!(
             role.as_str(),
             "face_sdf" | "genshin_ramp_10row" | "zzz_ramp_5x5" | "matcap_layer"
-        ) {
-            if sampler.address_u != "clamp_to_edge"
-                || sampler.address_v != "clamp_to_edge"
-                || sampler.mipmap_filter != "nearest"
-            {
-                collector.push(
-                    AssetDiagnosticCode::InvalidConfig,
-                    None,
-                    format!(
-                        "{context}: role `{role}` requires clamp_to_edge addressing and nearest mipmap_filter"
-                    ),
-                );
-            }
+        ) && (sampler.address_u != "clamp_to_edge"
+            || sampler.address_v != "clamp_to_edge"
+            || sampler.mipmap_filter != "nearest")
+        {
+            collector.push(
+                AssetDiagnosticCode::InvalidConfig,
+                None,
+                format!(
+                    "{context}: role `{role}` requires clamp_to_edge addressing and nearest mipmap_filter"
+                ),
+            );
         }
         let mipmaps = require_bool(value, "mipmaps", &context, collector).unwrap_or(false);
         if mipmaps {

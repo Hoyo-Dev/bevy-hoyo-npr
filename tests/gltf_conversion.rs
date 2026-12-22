@@ -817,10 +817,9 @@ fn load_gltf_scene<'a>(app: &'a mut App, gltf_name: &str) -> &'a mut World {
 #[cfg(feature = "skein")]
 fn entities_named(world: &mut World, target: &str) -> Vec<Entity> {
     let mut query = world.query::<(Entity, &Name)>();
-    let result = query
+    query
         .iter(world)
         .filter(|(_, name)| name.as_str() == target)
         .map(|(entity, _)| entity)
-        .collect();
-    result
+        .collect()
 }
