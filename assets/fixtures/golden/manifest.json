@@ -1,0 +1,631 @@
+{
+  "schema_version": 1,
+  "fixture_id": "golden",
+  "generator": "bevy_hoyo_npr.golden_fixture.v1",
+  "seed": 1196379204,
+  "meshes": [
+    {
+      "id": "golden_static",
+      "path": "meshes/character.gltf",
+      "attributes": ["POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "COLOR_0", "_SMOOTH_NORMAL"],
+      "primitives": ["body", "face", "hair", "metal"],
+      "features": []
+    }
+  ],
+  "textures": [
+    {
+      "id": "base_color",
+      "path": "textures/base_color.png",
+      "role": "base_color",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "srgb",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "linear"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "bb6557c8da822260eb075b8458c7d54f84df68c40709baa426687bdde56b5fa4"
+    },
+    {
+      "id": "normal",
+      "path": "textures/normal.png",
+      "role": "normal",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "linear"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "7e95abc0a03862c4c6c6fd140c514eb80ba2865ff4ac8f376c6cacb5313ca7fc"
+    },
+    {
+      "id": "genshin_ilm",
+      "path": "textures/genshin_ilm.png",
+      "role": "genshin_ilm",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "linear"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "9090e1d94b4e97289ada5a5f5380a35bf978bddb61d633294d45a3d0ba618a4a"
+    },
+    {
+      "id": "genshin_metal_map",
+      "path": "textures/genshin_metal_map.png",
+      "role": "genshin_metal_map",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "linear"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "c61d3d3d42f3f4a369bcae4b9c7b7eeb5a7f6f7e5d438c140deb9f4a127c5002"
+    },
+    {
+      "id": "genshin_hair_spec",
+      "path": "textures/genshin_hair_spec.png",
+      "role": "genshin_hair_spec",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "linear"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "a92b2630317579a67f50e0b69bb712c46e8f31d299b04fb3684ac2ab3c2c80fe"
+    },
+    {
+      "id": "face_sdf",
+      "path": "textures/face_sdf.png",
+      "role": "face_sdf",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "gray16",
+        "bit_depth": 16,
+        "channels": 1
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "268300f0cfeee58998060783b766befa636b08caa261306c3089eebd98524cab"
+    },
+    {
+      "id": "genshin_ramp_10row",
+      "path": "textures/genshin_ramp_10row.png",
+      "role": "genshin_ramp_10row",
+      "width": 256,
+      "height": 10,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "24a2fb2c18eb19b3e094761ab74f1bb2a0fa72c982c970293ec47b2e4e417859"
+    },
+    {
+      "id": "zzz_mix1",
+      "path": "textures/zzz_mix1.png",
+      "role": "zzz_mix1",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "linear"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "46dd2e1028e91d03d439a001549b0d7780d1df0d2be4afd0ccb86aaace592a46"
+    },
+    {
+      "id": "zzz_mix0",
+      "path": "textures/zzz_mix0.png",
+      "role": "zzz_mix0",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "linear"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "1961695455a903b9378effb84e5a3216549d1e23e019a7aed1921f0beb6c01be"
+    },
+    {
+      "id": "zzz_ramp_5x5",
+      "path": "textures/zzz_ramp_5x5.png",
+      "role": "zzz_ramp_5x5",
+      "width": 256,
+      "height": 25,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "c78ca3641981a13d9f46f87e3a881c2632ae863a6936009136aeeca58f2422c8"
+    },
+    {
+      "id": "matcap_layer_00",
+      "path": "textures/matcap/layer_00.png",
+      "role": "matcap_layer",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "5e3b17b4ec51f48d20bb9ad2f33b47da54e75dc12586d094e3b07a237a3ac5d7"
+    },
+    {
+      "id": "matcap_layer_01",
+      "path": "textures/matcap/layer_01.png",
+      "role": "matcap_layer",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "8b605ef75237dcba8abcd98ce051b6121092c4e23c72fee9b150f79fd9acd794"
+    },
+    {
+      "id": "matcap_layer_02",
+      "path": "textures/matcap/layer_02.png",
+      "role": "matcap_layer",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "edf3d8b4b079d7fbc74155f1a297f1010d38aeb9d5a52b7d400f277a29d0913a"
+    },
+    {
+      "id": "matcap_layer_03",
+      "path": "textures/matcap/layer_03.png",
+      "role": "matcap_layer",
+      "width": 64,
+      "height": 64,
+      "png": {
+        "color_type": "rgba8",
+        "bit_depth": 8,
+        "channels": 4
+      },
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none",
+      "sha256": "be7ecba745c63f7f1690b892e147ea959badf2ddc29d738c0dfadb28ee964818"
+    }
+  ],
+  "matcap_arrays": [
+    {
+      "id": "zzz_matcap",
+      "layers": ["matcap_layer_00", "matcap_layer_01", "matcap_layer_02", "matcap_layer_03"],
+      "width": 64,
+      "height": 64,
+      "color_space": "linear",
+      "sampler": {
+        "address_u": "clamp_to_edge",
+        "address_v": "clamp_to_edge",
+        "mag_filter": "linear",
+        "min_filter": "linear",
+        "mipmap_filter": "nearest"
+      },
+      "mipmaps": false,
+      "compression": "none"
+    }
+  ],
+  "materials": [
+    {
+      "id": "genshin_body",
+      "source_material": "body",
+      "preset": "GenshinClassic",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "genshin_ilm",
+        "packed_map_b": null,
+        "ramp_lut": "genshin_ramp_10row",
+        "matcap_array": null
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "Unused",
+        "material_kind": "Body",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    },
+    {
+      "id": "genshin_face",
+      "source_material": "face",
+      "preset": "GenshinClassic",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "genshin_ilm",
+        "packed_map_b": "face_sdf",
+        "ramp_lut": "genshin_ramp_10row",
+        "matcap_array": null
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "FaceSdf",
+        "material_kind": "Face",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    },
+    {
+      "id": "genshin_hair",
+      "source_material": "hair",
+      "preset": "GenshinClassic",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "genshin_ilm",
+        "packed_map_b": "genshin_hair_spec",
+        "ramp_lut": "genshin_ramp_10row",
+        "matcap_array": null
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "HairSpec",
+        "material_kind": "Hair",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    },
+    {
+      "id": "genshin_metal",
+      "source_material": "metal",
+      "preset": "GenshinClassic",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "genshin_ilm",
+        "packed_map_b": "genshin_metal_map",
+        "ramp_lut": "genshin_ramp_10row",
+        "matcap_array": null
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "MetalMap",
+        "material_kind": "Metal",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    },
+    {
+      "id": "zzz_body",
+      "source_material": "body",
+      "preset": "ZzzHybridPbr",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "zzz_mix1",
+        "packed_map_b": "zzz_mix0",
+        "ramp_lut": "zzz_ramp_5x5",
+        "matcap_array": "zzz_matcap"
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "Mix0",
+        "material_kind": "Body",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    },
+    {
+      "id": "zzz_face",
+      "source_material": "face",
+      "preset": "ZzzHybridPbr",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "zzz_mix1",
+        "packed_map_b": "face_sdf",
+        "ramp_lut": "zzz_ramp_5x5",
+        "matcap_array": null
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "FaceSdf",
+        "material_kind": "Face",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    },
+    {
+      "id": "zzz_hair",
+      "source_material": "hair",
+      "preset": "ZzzHybridPbr",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "zzz_mix1",
+        "packed_map_b": "zzz_mix0",
+        "ramp_lut": "zzz_ramp_5x5",
+        "matcap_array": "zzz_matcap"
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "Mix0",
+        "material_kind": "Hair",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    },
+    {
+      "id": "zzz_metal",
+      "source_material": "metal",
+      "preset": "ZzzHybridPbr",
+      "slots": {
+        "base_color": "base_color",
+        "normal": "normal",
+        "packed_map_a": "zzz_mix1",
+        "packed_map_b": "zzz_mix0",
+        "ramp_lut": "zzz_ramp_5x5",
+        "matcap_array": "zzz_matcap"
+      },
+      "config": {
+        "swizzle_packed_map_a": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "swizzle_packed_map_b": {
+          "r": "R",
+          "g": "G",
+          "b": "B",
+          "a": "A"
+        },
+        "packed_map_b_role": "Mix0",
+        "material_kind": "Metal",
+        "specular_color": [1.0, 1.0, 1.0],
+        "specular_intensity": 1.0,
+        "matcap_tint": [1.0, 1.0, 1.0],
+        "matcap_layers": 4,
+        "ramp_shadow_range": 0.5
+      }
+    }
+  ]
+}
