@@ -2,6 +2,7 @@
 
 use bevy::app::App;
 
+pub mod assets;
 pub mod components;
 pub mod config;
 pub mod face;
@@ -10,6 +11,7 @@ pub mod outline;
 pub mod plugin;
 pub mod preset;
 
+pub use assets::*;
 pub use components::*;
 pub use config::*;
 pub use face::*;
