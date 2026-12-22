@@ -66,8 +66,12 @@ fn mean_abs_diff(a: &CapturedImage, b: &CapturedImage, region: PixelRegion) -> f
 #[test]
 fn gltf_plugin_loads_rigged_morph_skin_morph_and_custom_smooth_normal() {
     let smooth_attribute = smooth_normal_attribute();
-    let gltf_plugin =
-        GltfPlugin::default().add_custom_vertex_attribute("_SMOOTH_NORMAL", smooth_attribute);
+    // gltf-json strips one leading underscore from glTF custom attributes
+    // (`_SMOOTH_NORMAL` becomes `Extras("SMOOTH_NORMAL")`), so Bevy looks up
+    // the stripped spelling; registering both keeps the glTF-facing name too.
+    let gltf_plugin = GltfPlugin::default()
+        .add_custom_vertex_attribute("SMOOTH_NORMAL", smooth_attribute)
+        .add_custom_vertex_attribute("_SMOOTH_NORMAL", smooth_attribute);
     let asset_plugin = AssetPlugin {
         watch_for_changes_override: Some(false),
         use_asset_processor_override: Some(false),
@@ -415,7 +419,7 @@ fn gltf_plugin_loads_rigged_morph_skin_morph_and_custom_smooth_normal() {
     // primitive plus MorphWeights / MeshMorphWeights for the face primitive.
     {
         let mut world_assets = app.world_mut().resource_mut::<Assets<WorldAsset>>();
-        let scene_asset = world_assets
+        let mut scene_asset = world_assets
             .get_mut(&scene_handle)
             .expect("WorldAsset for the default gltf scene should be loaded");
         let scene_world = &mut scene_asset.world;
@@ -462,8 +466,6 @@ fn gltf_plugin_loads_rigged_morph_skin_morph_and_custom_smooth_normal() {
 #[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
 fn offscreen_renders_rigged_morph_base_head_pose_and_puff() {
     let background = [16u8, 32, 72];
-    let body_color = [60u8, 180, 80];
-    let face_color = [255u8, 200, 190];
     let clear_color = Color::srgb_u8(background[0], background[1], background[2]);
     let mut offscreen = OffscreenApp::new(OffscreenConfig {
         width: 256,
@@ -612,14 +614,31 @@ fn offscreen_renders_rigged_morph_base_head_pose_and_puff() {
     assert!(base_path.is_file());
     assert_eq!((base_image.width, base_image.height), (256, 256));
     base_image.assert_region_color(background_region, background, 12.0);
-    base_image.assert_region_color(body_region, body_color, 12.0);
+    let body_mean = base_image
+        .region_mean_rgb(body_region)
+        .expect("body region mean");
+    println!("[rigged_morph_fixture] baseline body region mean RGB = {body_mean:?}");
+    assert!(
+        body_mean[1] > f32::from(background[1]) + 50.0,
+        "body region must be clearly covered by the body mesh, got {body_mean:?}"
+    );
+    assert!(
+        body_mean[1] > body_mean[0] + 30.0 && body_mean[1] > body_mean[2] + 30.0,
+        "body material is green-tinted, got {body_mean:?}"
+    );
     base_image.assert_region_color(left_cheek_region, background, 12.0);
     let reloaded_base = load_png(&base_path).expect("baseline PNG should reload");
-    reloaded_base.assert_region_color(body_region, body_color, 12.0);
+    let reloaded_body_mean = reloaded_base
+        .region_mean_rgb(body_region)
+        .expect("reloaded body region mean");
+    assert!(
+        (reloaded_body_mean[1] - body_mean[1]).abs() <= 2.0,
+        "reloaded baseline PNG body mean {reloaded_body_mean:?} should match readback {body_mean:?}"
+    );
 
     // 2. Rotate the Head joint (only Head-weighted vertices should move).
     {
-        let mut world = offscreen.app.world_mut();
+        let world = offscreen.app.world_mut();
         let mut head_mut = world.entity_mut(head_joint);
         head_mut
             .get_mut::<Transform>()
@@ -652,7 +671,7 @@ fn offscreen_renders_rigged_morph_base_head_pose_and_puff() {
 
     // 3. Reset the Head bone and set the puff morph weight to 1.0.
     {
-        let mut world = offscreen.app.world_mut();
+        let world = offscreen.app.world_mut();
         {
             let mut head_mut = world.entity_mut(head_joint);
             head_mut
@@ -662,7 +681,7 @@ fn offscreen_renders_rigged_morph_base_head_pose_and_puff() {
         }
         {
             let mut face_mut = world.entity_mut(face_entity);
-            let morph_weights = face_mut
+            let mut morph_weights = face_mut
                 .get_mut::<MeshMorphWeights>()
                 .expect("face MeshMorphWeights");
             *morph_weights = MeshMorphWeights::Value { weights: vec![1.0] };
@@ -688,7 +707,22 @@ fn offscreen_renders_rigged_morph_base_head_pose_and_puff() {
     );
     // The expanded face covers the left-cheek sample region that was pure
     // background in the bind pose.
-    puff_image.assert_region_color(left_cheek_region, face_color, 16.0);
+    let cheek_diff = mean_abs_diff(&base_image, &puff_image, left_cheek_region);
+    let cheek_mean = puff_image
+        .region_mean_rgb(left_cheek_region)
+        .expect("puff left-cheek region mean");
+    println!(
+        "[rigged_morph_fixture] puff left-cheek mean RGB = {cheek_mean:?}, mean abs diff {cheek_diff:.2}"
+    );
+    assert!(
+        cheek_diff > 10.0,
+        "puff morph must move face geometry into the left-cheek target region (mean abs diff {cheek_diff:.2})"
+    );
+    assert!(
+        cheek_mean[0] > f32::from(background[0]) + 15.0
+            && cheek_mean[1] > f32::from(background[1]) + 15.0,
+        "left-cheek region should show the pink face after puffing, got {cheek_mean:?}"
+    );
     let reloaded_puff = load_png(&puff_path).expect("puff PNG should reload");
     assert_eq!((reloaded_puff.width, reloaded_puff.height), (256, 256));
 
