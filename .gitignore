@@ -1,0 +1,18 @@
+# Build artifacts
+/target/
+
+# Local reference assets (must never be committed; see README)
+/refs/
+
+# Test/example outputs
+/tests/output/
+/screenshots/
+
+# Editor / OS / backup files
+*.blend1
+*.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.webp binary
+*.glb binary
+*.blend binary
+*.gltf text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf

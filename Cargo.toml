@@ -1,0 +1,29 @@
+[package]
+name = "bevy_hoyo_npr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+license = "MIT OR Apache-2.0"
+description = "Unified Genshin Classic / ZZZ Hybrid PBR NPR character rendering plugin for Bevy 0.20"
+
+[workspace]
+members = ["crates/hoyo-npr-tools"]
+resolver = "3"
+
+[features]
+default = []
+skein = ["dep:bevy_skein"]
+dev = ["dep:bevy-inspector-egui"]
+
+[dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "bevy_log", "bevy_asset", "bevy_pbr", "bevy_gltf"] }
+bevy_skein = { version = "0.7.0", optional = true }
+bevy-inspector-egui = { version = "0.38.0", optional = true }
+
+[dev-dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = ["3d"] }
+wesl = { version = "0.6.0", features = ["naga-ext"] }
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+
+[profile.dev.package."*"]
+opt-level = 2
