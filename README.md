@@ -7,6 +7,9 @@ stub, offline tooling stub and verification gates are in place; rendering
 features will be added by the follow-up issues described in
 [`docs/plan.md`](docs/plan.md).
 
+Contributor and agent rules live in [`AGENTS.md`](AGENTS.md), with detailed
+conventions in [`docs/agents/`](docs/agents/).
+
 ## Requirements
 
 - Rust toolchain **1.97.1+** (Bevy 0.20.1 MSRV; current local stable works)
