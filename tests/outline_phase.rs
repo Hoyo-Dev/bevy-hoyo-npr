@@ -786,7 +786,7 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
     let full_region = PixelRegion::full(256, 256);
     let background_region = PixelRegion::new(4, 4, 20, 20);
     let head_region = PixelRegion::new(24, 8, 208, 130);
-    let body_region = PixelRegion::new(100, 165, 40, 40);
+    let body_region = PixelRegion::new(8, 140, 240, 112);
 
     // 1. Bind-pose baseline.
     let (base_image, base_path) = offscreen

@@ -32,9 +32,9 @@ use bevy::{
     log::error,
     mesh::{MeshVertexAttributeId, VertexFormat},
     pbr::{
-        DrawMesh, MeshPipeline, MeshPipelineKey, MeshPipelineSystems, RenderMeshInstances,
-        SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindGroup,
-        SetMeshViewBindingArrayBindGroup, ViewKeyCache,
+        DrawMesh, MeshPipeline, MeshPipelineKey, MeshPipelineSystems, PreparedMaterial,
+        RenderMaterialInstances, RenderMeshInstances, SetMaterialBindGroup, SetMeshBindGroup,
+        SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, ViewKeyCache,
     },
     prelude::*,
     render::{
@@ -42,6 +42,7 @@ use bevy::{
         RenderStartup, RenderSystems,
         batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
         camera::ExtractedCamera,
+        erased_render_asset::ErasedRenderAssets,
         mesh::{
             MeshVertexBufferLayoutRef, RenderMesh,
             allocator::{MeshAllocator, MeshSlabs},
@@ -230,6 +231,9 @@ pub struct AnimeOutlineBatchSetKey {
     pub draw_function: DrawFunctionId,
     /// Mesh allocation slabs of the instance.
     pub slabs: MeshSlabs,
+    /// Material bind group index of the shared `AnimeCharacterMaterial`.
+    /// Keeps entities with different materials out of the same batch set.
+    pub material_bind_group_index: Option<u32>,
     /// Packed `AnimeOutlineSettings` bound at group 4.
     pub outline_settings: AnimeOutlineSettingsKey,
 }
@@ -591,6 +595,8 @@ fn extract_anime_outline_phases(
 #[allow(clippy::too_many_arguments)]
 fn queue_anime_outline_meshes(
     outline_entities: Res<RenderOutlineEntities>,
+    render_material_instances: Res<RenderMaterialInstances>,
+    render_materials: Res<ErasedRenderAssets<PreparedMaterial>>,
     render_mesh_instances: Res<RenderMeshInstances>,
     render_meshes: Res<RenderAssets<RenderMesh>>,
     mesh_allocator: Res<MeshAllocator>,
@@ -658,6 +664,13 @@ fn queue_anime_outline_meshes(
                 continue;
             }
 
+            let Some(material_instance) = render_material_instances.instances.get(&main_entity)
+            else {
+                continue;
+            };
+            let Some(material) = render_materials.get(material_instance.asset_id) else {
+                continue;
+            };
             let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity)
             else {
                 continue;
@@ -694,6 +707,7 @@ fn queue_anime_outline_meshes(
                     pipeline: pipeline_id,
                     draw_function,
                     slabs,
+                    material_bind_group_index: Some(material.binding.group.0),
                     outline_settings: settings_key,
                 },
                 AnimeOutlineBinKey {
