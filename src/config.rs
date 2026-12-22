@@ -389,6 +389,25 @@ impl Default for AnimeMaterialConfig {
     }
 }
 
+/// Day/night Ramp blend weight resource.
+///
+/// `weight = 0.0` selects the day Ramp rows (0..=4), `weight = 1.0` selects
+/// the night rows (5..=9). The value is clamped to `[0, 1]` before sampling
+/// (see `docs/architecture.md` §4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, Resource)]
+#[reflect(Clone, Resource)]
+pub struct AnimeDayNight {
+    /// Blend weight; out-of-range values clamp to `[0, 1]` at sampling time.
+    pub weight: f32,
+}
+
+impl AnimeDayNight {
+    /// Weight clamped to `[0, 1]` for Ramp day/night interpolation.
+    pub fn clamped_weight(self) -> f32 {
+        self.weight.clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

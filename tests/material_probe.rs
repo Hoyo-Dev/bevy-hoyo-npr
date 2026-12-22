@@ -40,7 +40,8 @@ use bevy::{
 };
 use bevy_hoyo_npr::{
     AnimeCharacterMaterial, AnimeCharacterPlugin, AnimeMaterialConfig, AnimeMaterialKey,
-    AnimeMaterialKind, AnimePreset, PackedMapBRole,
+    AnimeMaterialKind, AnimePreset, GenshinPixelInput, PackedMapBRole, eval_genshin_pixel,
+    genshin_ramp_u, genshin_zone, half_lambert,
 };
 use common::{
     golden_gen::{golden_root, png::decode_png},
@@ -207,19 +208,104 @@ fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
+/// Bilinear sample of a linear RGBA8 Ramp at row center `row` and U `u`.
+fn sample_ramp_row(ramp: &common::golden_gen::png::PngImage, u: f32, zone: f32) -> [f32; 3] {
+    let row = zone as u32;
+    let max_x = ramp.width - 1;
+    let x_f = (u * ramp.width as f32 - 0.5).clamp(0.0, max_x as f32);
+    let x0 = x_f.floor() as u32;
+    let x1 = (x0 + 1).min(max_x);
+    let t = x_f - x0 as f32;
+    let c0 = ramp.rgba8_pixel(x0, row);
+    let c1 = ramp.rgba8_pixel(x1, row);
+    let mut out = [0.0f32; 3];
+    for (channel, value) in out.iter_mut().enumerate() {
+        let a = f32::from(c0[channel]) / 255.0;
+        let b = f32::from(c1[channel]) / 255.0;
+        *value = a + (b - a) * t;
+    }
+    out
+}
+
+/// Expected Genshin probe color via the MAT-04 CPU reference.
+///
+/// The probe quad samples texel (16,16) everywhere, has world normal +Z, no
+/// vertex color (fallback 1.0), camera view +Z and no DirectionalLight, so the
+/// shader falls back to the +Z light direction. Material is Face/FaceSdf with
+/// default day weight (day Ramp rows) and neutral FaceSdf alpha.
+fn genshin_expected_probe_rgb() -> [u8; 3] {
+    let root = golden_root().join("textures");
+    let base_bytes = fs::read(root.join("base_color.png")).expect("read base_color");
+    let base_png = decode_png(&base_bytes).expect("decode base_color");
+    let base_texel = base_png.rgba8_pixel(16, 16);
+    let base_color = [
+        srgb_to_linear(base_texel[0]),
+        srgb_to_linear(base_texel[1]),
+        srgb_to_linear(base_texel[2]),
+    ];
+
+    let ilm_bytes = fs::read(root.join("genshin_ilm.png")).expect("read genshin_ilm");
+    let ilm_png = decode_png(&ilm_bytes).expect("decode genshin_ilm");
+    let ilm_texel = ilm_png.rgba8_pixel(16, 16);
+    let ilm = [
+        f32::from(ilm_texel[0]) / 255.0,
+        f32::from(ilm_texel[1]) / 255.0,
+        f32::from(ilm_texel[2]) / 255.0,
+        f32::from(ilm_texel[3]) / 255.0,
+    ];
+
+    let ramp_bytes = fs::read(root.join("genshin_ramp_10row.png")).expect("read genshin ramp");
+    let ramp_png = decode_png(&ramp_bytes).expect("decode genshin ramp");
+
+    let normal = [0.0, 0.0, 1.0];
+    let light_dir = [0.0, 0.0, 1.0];
+    let view_dir = [0.0, 0.0, 1.0];
+    let shadow_weight = half_lambert(1.0) * ilm[1];
+    let ramp_u = genshin_ramp_u(
+        shadow_weight,
+        AnimeMaterialConfig::default().ramp_shadow_range,
+    );
+    let zone = genshin_zone(ilm[3]);
+    let ramp_day = sample_ramp_row(&ramp_png, ramp_u, zone);
+    let ramp_night = ramp_day;
+    let input = GenshinPixelInput {
+        material_kind: AnimeMaterialKind::Face.code(),
+        packed_map_b_role: PackedMapBRole::FaceSdf.code(),
+        base_color,
+        packed_map_a: ilm,
+        packed_map_b: [1.0; 4],
+        ramp_day,
+        ramp_night,
+        vertex_color: [1.0; 4],
+        normal,
+        tangent: [1.0, 0.0, 0.0],
+        light_dir,
+        view_dir,
+        specular_color: [1.0; 3],
+        specular_intensity: 1.0,
+        day_night_weight: 0.0,
+        ramp_shadow_range: AnimeMaterialConfig::default().ramp_shadow_range,
+    };
+    let output = eval_genshin_pixel(&input);
+    let mut expected = [0u8; 3];
+    for channel in 0..3 {
+        expected[channel] = (linear_to_srgb(output.color[channel]) * 255.0).round() as u8;
+    }
+    expected
+}
+
 /// Expected probe color: base_color texel (16,16) (sRGB) multiplied by the
 /// chosen Ramp tail (quiet) row0 column128 (linear), encoded back to sRGB.
 fn expected_probe_rgb(preset: AnimePreset) -> [u8; 3] {
+    if preset == AnimePreset::GenshinClassic {
+        return genshin_expected_probe_rgb();
+    }
     let root = golden_root();
     let base_bytes = fs::read(root.join("textures/base_color.png")).expect("read base_color");
     let base_png = decode_png(&base_bytes).expect("decode base_color");
     let base = base_png.rgba8_pixel(16, 16);
 
-    let ramp_name = match preset {
-        AnimePreset::GenshinClassic => "genshin_ramp_10row.png",
-        AnimePreset::ZzzHybridPbr => "zzz_ramp_5x5.png",
-    };
-    let ramp_bytes = fs::read(root.join("textures").join(ramp_name)).expect("read ramp lut");
+    let ramp_bytes = fs::read(root.join("textures/zzz_ramp_5x5.png")).expect("read ramp lut");
     let ramp_png = decode_png(&ramp_bytes).expect("decode ramp lut");
     let ramp = ramp_png.rgba8_pixel(128, 0);
 
@@ -390,11 +476,19 @@ fn run_material_probe(preset: AnimePreset, file_name: &str) -> [u8; 3] {
         .world_mut()
         .resource_mut::<Assets<AnimeCharacterMaterial>>()
         .add(material);
+    // The Genshin probe path samples real vertex UVs; pin every UV to the
+    // deterministic probe texel center so region means stay exact. The ZZZ
+    // placeholder probe keeps its original Cuboid mesh/UV layout unchanged.
+    let mut probe_mesh: Mesh = Cuboid::new(2.0, 2.0, 2.0).into();
+    if preset == AnimePreset::GenshinClassic {
+        let probe_uv = [16.5 / 64.0, 16.5 / 64.0];
+        probe_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![probe_uv; 24]);
+    }
     let mesh = offscreen
         .app
         .world_mut()
         .resource_mut::<Assets<Mesh>>()
-        .add(Cuboid::new(2.0, 2.0, 2.0));
+        .add(probe_mesh);
     offscreen
         .app
         .world_mut()

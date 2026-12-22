@@ -15,7 +15,7 @@ use bevy::{
     shader::{ShaderDefVal, ShaderRef},
 };
 
-use crate::{AnimeMaterialConfig, AnimePreset};
+use crate::{AnimeDayNight, AnimeMaterialConfig, AnimePreset};
 
 use super::key::{AnimeMaterialKey, SHADER_DEF_TABLE, global_render_features};
 
@@ -349,7 +349,30 @@ impl Plugin for AnimeMaterialPlugin {
             return;
         }
         crate::register_embedded_shaders(app);
+        app.init_resource::<AnimeDayNight>();
+        app.add_systems(Update, sync_day_night_weight);
         app.add_plugins(MaterialPlugin::<AnimeCharacterMaterial>::default());
+    }
+}
+
+/// Mirror the [`AnimeDayNight`] resource weight into each material uniform's
+/// reserved slot so the Genshin Ramp day/night blend follows the resource.
+///
+/// The frozen `AnimeMaterialUniform` layout has no dedicated day/night field;
+/// `reserved.x` carries the clamped runtime weight (default `0.0` keeps the
+/// frozen default uniform byte-identical).
+fn sync_day_night_weight(
+    day_night: Res<AnimeDayNight>,
+    mut materials: ResMut<Assets<AnimeCharacterMaterial>>,
+) {
+    let weight = day_night.clamped_weight();
+    let ids: Vec<_> = materials.ids().collect();
+    for id in ids {
+        if let Some(mut material) = materials.get_mut(id)
+            && material.uniform.reserved[0] != weight
+        {
+            material.uniform.reserved[0] = weight;
+        }
     }
 }
 

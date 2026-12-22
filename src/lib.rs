@@ -27,6 +27,13 @@ pub const ENGINE_VERSION: &str = "0.20.1";
 pub(crate) fn register_embedded_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/anime_material.wesl");
     bevy::asset::embedded_asset!(app, "shaders/multiphase_probe.wesl");
+    // Shared WESL modules are imported by the root shader; eagerly load them
+    // as permanent shader libraries so Bevy's shader cache resolves the module
+    // paths before compiling `anime_material.wesl`.
+    bevy::shader::load_shader_library!(app, "shaders/common/math.wesl");
+    bevy::shader::load_shader_library!(app, "shaders/common/lighting.wesl");
+    bevy::shader::load_shader_library!(app, "shaders/common/ramp.wesl");
+    bevy::shader::load_shader_library!(app, "shaders/common/sdf.wesl");
 }
 
 #[cfg(test)]
