@@ -18,6 +18,10 @@ import bevy_pbr::prepass::io::VertexOutput;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::forward_io::VertexOutput;
 
+// Shared shading math library (MAT-03). Only the swizzle helpers are consumed
+// by this placeholder skeleton; full preset lighting lands in MAT-04/MAT-05.
+import super::common::math::{apply_swizzle, swizzle_channel};
+
 struct AnimeMaterialUniform {
     material_kind: u32,
     flags: u32,
@@ -48,27 +52,8 @@ struct AnimeMaterialUniform {
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var matcap_array_sampler: sampler;
 
 // Channel selector encoding matches `ChannelSwizzle::to_uniform`:
-// 0=R, 1=G, 2=B, 3=A, 4=One, 5=Zero.
-fn swizzle_channel(texel: vec4<f32>, selector: u32) -> f32 {
-    var value: f32 = 0.0;
-    if selector == 0u {
-        value = texel.r;
-    } else if selector == 1u {
-        value = texel.g;
-    } else if selector == 2u {
-        value = texel.b;
-    } else if selector == 3u {
-        value = texel.a;
-    } else if selector == 4u {
-        value = 1.0;
-    } else {
-        value = 0.0;
-    }
-    return value;
-}
-
-// Applied to sampled `packed_map_a` / `packed_map_b` texels before semantic
-// unpacking (ILM/LightMap, Mix1, Mix0, FaceSDF, MetalMap, HairSpec).
+// 0=R, 1=G, 2=B, 3=A, 4=One, 5=Zero. The single-channel selector comes from
+// `common::math`; this wrapper keeps the MAT-01 helper name for callers.
 fn apply_channel_swizzle(texel: vec4<f32>, swizzle: vec4<u32>) -> vec4<f32> {
     return vec4<f32>(
         swizzle_channel(texel, swizzle.x),
@@ -100,7 +85,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Swizzle placeholder: sample both packed maps and pass them through the
     // same ChannelSwizzle helper used by the future ILM/Mix* unpacking.
     let packed_map_a_texel = textureSample(packed_map_a_texture, packed_map_a_sampler, probe_uv);
-    let packed_map_a = apply_channel_swizzle(packed_map_a_texel, material.swizzle_packed_map_a);
+    let packed_map_a = apply_swizzle(packed_map_a_texel, material.swizzle_packed_map_a);
     let packed_map_b_texel = textureSample(packed_map_b_texture, packed_map_b_sampler, probe_uv);
     let packed_map_b = apply_channel_swizzle(packed_map_b_texel, material.swizzle_packed_map_b);
     // Neutral probe-level placeholders (exact identity until MAT-04/MAT-05).

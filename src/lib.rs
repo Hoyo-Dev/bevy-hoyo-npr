@@ -20,6 +20,10 @@ pub const ENGINE_VERSION: &str = "0.20.1";
 /// Registers all embedded WESL shader assets owned by this crate.
 pub(crate) fn register_embedded_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/anime_material.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/common/math.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/common/lighting.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/common/ramp.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/common/sdf.wesl");
 }
 
 #[cfg(test)]

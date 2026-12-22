@@ -27,6 +27,14 @@ use wesl::{
 /// Root module path for the embedded shader (`embedded://bevy_hoyo_npr/shaders/anime_material.wesl`).
 const ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::anime_material";
 
+/// Shared WESL library modules under `src/shaders/common/` (MAT-03).
+const COMMON_MODULES: [&str; 4] = [
+    "bevy_hoyo_npr::shaders::common::math",
+    "bevy_hoyo_npr::shaders::common::lighting",
+    "bevy_hoyo_npr::shaders::common::ramp",
+    "bevy_hoyo_npr::shaders::common::sdf",
+];
+
 /// The five optional boolean shader-defs in addition to preset/prepass bits.
 const OPTIONAL_DEFS: [&str; 5] = [
     "HAS_NORMAL_MAP",
@@ -265,6 +273,8 @@ fn locate_environment() -> Result<ShaderEnvironment, String> {
             }
 
             // Add this crate's own WESL modules under the bevy_hoyo_npr package.
+            // `collect_wesl_files` recurses into `shaders/common/` so imports of
+            // `common::{math,lighting,ramp,sdf}` resolve through this resolver.
             let crate_shader_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("src")
                 .join("shaders");
@@ -276,6 +286,14 @@ fn locate_environment() -> Result<ShaderEnvironment, String> {
                 &mut paths,
             )
             .map_err(|err| format!("failed while scanning crate shaders: {err}"))?;
+            for module in COMMON_MODULES {
+                if !sources.contains_key(module) {
+                    return Err(format!(
+                        "shared WESL module `{module}` was not collected from {}",
+                        crate_shader_dir.display()
+                    ));
+                }
+            }
 
             return Ok(ShaderEnvironment {
                 resolver: SourceResolver { sources, paths },
@@ -300,34 +318,51 @@ fn environment() -> Result<&'static ShaderEnvironment, String> {
 }
 
 fn compile_and_validate(env: &ShaderEnvironment, shader_defs: &[&str]) -> String {
-    let module_path: ModulePath = ROOT_MODULE
+    compile_module_and_validate(
+        env,
+        ROOT_MODULE,
+        shader_defs,
+        "fn fragment",
+        CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        },
+    )
+}
+
+fn compile_module_and_validate(
+    env: &ShaderEnvironment,
+    module_name: &str,
+    shader_defs: &[&str],
+    required_wgsl: &str,
+    mut options: CompileOptions,
+) -> String {
+    let module_path: ModulePath = module_name
         .parse()
         .expect("root WESL module path must parse");
-    let mut options = CompileOptions {
-        imports: true,
-        condcomp: true,
-        visibility: false,
-        ..Default::default()
-    };
     for name in shader_defs {
         options.features.set(*name, true);
     }
 
     let compiled = wesl::compile(&module_path, &options, &env.resolver).unwrap_or_else(|error| {
         panic!(
-            "WESL compilation failed for defs {shader_defs:?}: {}",
+            "WESL compilation failed for module `{module_name}` with defs {shader_defs:?}: {}",
             error.diagnostic().render_plain()
         )
     });
     let wgsl = compiled.to_string();
-    assert!(
-        wgsl.contains("fn fragment"),
-        "compiled WGSL must contain the shared fragment entry point for {shader_defs:?}"
-    );
+    if !required_wgsl.is_empty() {
+        assert!(
+            wgsl.contains(required_wgsl),
+            "compiled WGSL for `{module_name}` must contain `{required_wgsl}` for defs {shader_defs:?}"
+        );
+    }
 
     let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|error| {
         panic!(
-            "naga WGSL parse failed for defs {shader_defs:?}: {error:?}\n--- generated WGSL ---\n{wgsl}"
+            "naga WGSL parse failed for `{module_name}` with defs {shader_defs:?}: {error:?}\n--- generated WGSL ---\n{wgsl}"
         )
     });
     let mut validator = naga::valid::Validator::new(
@@ -336,7 +371,7 @@ fn compile_and_validate(env: &ShaderEnvironment, shader_defs: &[&str]) -> String
     );
     if let Err(error) = validator.validate(&module) {
         panic!(
-            "naga validation failed for defs {shader_defs:?}: {error:?}\n--- generated WGSL ---\n{wgsl}"
+            "naga validation failed for `{module_name}` with defs {shader_defs:?}: {error:?}\n--- generated WGSL ---\n{wgsl}"
         );
     }
     wgsl
@@ -374,6 +409,37 @@ fn anime_material_wesl_compiles_and_validates_full_shader_def_matrix() {
     }
     assert_eq!(compiled_combinations, 128);
     println!("[wesl_compile] validated {compiled_combinations} shader-def combinations");
+}
+
+#[test]
+fn shared_common_wesl_modules_compile_and_validate_independently() {
+    let env = environment().unwrap_or_else(|err| panic!("{err}"));
+    for module in COMMON_MODULES {
+        let wgsl = compile_module_and_validate(
+            env,
+            module,
+            &[],
+            "fn ",
+            CompileOptions {
+                imports: true,
+                condcomp: true,
+                visibility: false,
+                strip: false,
+                keep_main: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            wgsl.contains("fn "),
+            "common module `{module}` must emit compiled WGSL functions"
+        );
+    }
+    // `anime_material.wesl` imports the common math module and still compiles.
+    let material_source = include_str!("../src/shaders/anime_material.wesl");
+    assert!(
+        material_source.contains("common::math"),
+        "anime_material.wesl must import the shared common math module"
+    );
 }
 
 #[test]
