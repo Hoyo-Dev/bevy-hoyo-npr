@@ -1,0 +1,807 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "bevy_hoyo_npr.golden_fixture.v1"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "GoldenRig",
+      "nodes": [0]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "GoldenRig",
+      "children": [1, 2, 3, 4, 5]
+    },
+    {
+      "name": "Body",
+      "mesh": 0,
+      "skin": 0,
+      "extras": {
+        "skein": [
+          {
+            "bevy_hoyo_npr::components::AnimeOutline": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "Face",
+      "mesh": 1,
+      "skin": 0,
+      "extras": {
+        "skein": [
+          {
+            "bevy_hoyo_npr::components::AnimeOutline": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "Eyes",
+      "mesh": 2,
+      "skin": 0,
+      "extras": {
+        "skein": [
+          {
+            "bevy_hoyo_npr::components::AnimeEyebrowOverlay": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "Hair",
+      "mesh": 3,
+      "skin": 0,
+      "extras": {
+        "skein": [
+          {
+            "bevy_hoyo_npr::components::AnimeOutline": {}
+          },
+          {
+            "bevy_hoyo_npr::components::AnimeOutlineSettings": {
+              "enabled": true,
+              "width": 1.0,
+              "depth_min": 0.25,
+              "depth_max": 40.0,
+              "vertex_color_weight": "Auto",
+              "z_bias": 0.0005
+            }
+          },
+          {
+            "bevy_hoyo_npr::components::AnimeHairPart": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "Root",
+      "children": [6]
+    },
+    {
+      "name": "Head",
+      "translation": [0.0, 1.75, 0.0],
+      "extras": {
+        "skein": [
+          {
+            "bevy_hoyo_npr::components::AnimeHeadBoneTag": {}
+          }
+        ]
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "name": "body",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1,
+            "TANGENT": 2,
+            "TEXCOORD_0": 3,
+            "COLOR_0": 4,
+            "_SMOOTH_NORMAL": 5,
+            "JOINTS_0": 6,
+            "WEIGHTS_0": 7
+          },
+          "indices": 8,
+          "material": 0,
+          "mode": 4
+        }
+      ]
+    },
+    {
+      "name": "face",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 9,
+            "NORMAL": 10,
+            "TANGENT": 11,
+            "TEXCOORD_0": 12,
+            "COLOR_0": 13,
+            "_SMOOTH_NORMAL": 14,
+            "JOINTS_0": 15,
+            "WEIGHTS_0": 16
+          },
+          "indices": 17,
+          "material": 1,
+          "mode": 4,
+          "targets": [
+            {
+              "POSITION": 18
+            }
+          ]
+        }
+      ],
+      "weights": [0.0],
+      "extras": {
+        "targetNames": ["puff"]
+      }
+    },
+    {
+      "name": "eyes",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 19,
+            "NORMAL": 20,
+            "TANGENT": 21,
+            "TEXCOORD_0": 22,
+            "COLOR_0": 23,
+            "_SMOOTH_NORMAL": 24,
+            "JOINTS_0": 25,
+            "WEIGHTS_0": 26
+          },
+          "indices": 27,
+          "material": 2,
+          "mode": 4
+        }
+      ]
+    },
+    {
+      "name": "hair",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 28,
+            "NORMAL": 29,
+            "TANGENT": 30,
+            "TEXCOORD_0": 31,
+            "COLOR_0": 32,
+            "_SMOOTH_NORMAL": 33,
+            "JOINTS_0": 34,
+            "WEIGHTS_0": 35
+          },
+          "indices": 36,
+          "material": 3,
+          "mode": 4
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "body",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.5
+      },
+      "extras": {
+        "hoyo_npr": {
+          "preset": "GenshinClassic",
+          "config": {
+            "swizzle_packed_map_a": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "swizzle_packed_map_b": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "packed_map_b_role": "Unused",
+            "material_kind": "Body",
+            "specular_color": [1.0, 1.0, 1.0],
+            "specular_intensity": 1.0,
+            "matcap_tint": [1.0, 1.0, 1.0],
+            "matcap_layers": 4,
+            "ramp_shadow_range": 0.5
+          }
+        }
+      }
+    },
+    {
+      "name": "face",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.5
+      },
+      "extras": {
+        "hoyo_npr": {
+          "preset": "GenshinClassic",
+          "config": {
+            "swizzle_packed_map_a": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "swizzle_packed_map_b": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "packed_map_b_role": "FaceSdf",
+            "material_kind": "Face",
+            "specular_color": [1.0, 1.0, 1.0],
+            "specular_intensity": 1.0,
+            "matcap_tint": [1.0, 1.0, 1.0],
+            "matcap_layers": 4,
+            "ramp_shadow_range": 0.5
+          }
+        }
+      }
+    },
+    {
+      "name": "eyes",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.5
+      },
+      "extras": {
+        "hoyo_npr": {
+          "preset": "GenshinClassic",
+          "config": {
+            "swizzle_packed_map_a": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "swizzle_packed_map_b": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "packed_map_b_role": "FaceSdf",
+            "material_kind": "Face",
+            "specular_color": [1.0, 1.0, 1.0],
+            "specular_intensity": 1.0,
+            "matcap_tint": [1.0, 1.0, 1.0],
+            "matcap_layers": 4,
+            "ramp_shadow_range": 0.5
+          }
+        }
+      }
+    },
+    {
+      "name": "hair",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.5
+      },
+      "extras": {
+        "hoyo_npr": {
+          "preset": "GenshinClassic",
+          "config": {
+            "swizzle_packed_map_a": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "swizzle_packed_map_b": {
+              "r": "R",
+              "g": "G",
+              "b": "B",
+              "a": "A"
+            },
+            "packed_map_b_role": "HairSpec",
+            "material_kind": "Hair",
+            "specular_color": [1.0, 1.0, 1.0],
+            "specular_intensity": 1.0,
+            "matcap_tint": [1.0, 1.0, 1.0],
+            "matcap_layers": 4,
+            "ramp_shadow_range": 0.5
+          }
+        }
+      }
+    }
+  ],
+  "skins": [
+    {
+      "name": "GoldenSkin",
+      "joints": [5, 6],
+      "inverseBindMatrices": 37,
+      "skeleton": 5
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3",
+      "min": [-1, 0, 0],
+      "max": [1, 1, 0]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 5,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 6,
+      "componentType": 5123,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 7,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 8,
+      "componentType": 5123,
+      "count": 24,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 9,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3",
+      "min": [-0.3125, 1.25, 0.0625],
+      "max": [0.3125, 1.75, 0.0625]
+    },
+    {
+      "bufferView": 10,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 11,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 12,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 13,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 14,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 15,
+      "componentType": 5123,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 16,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 17,
+      "componentType": 5123,
+      "count": 24,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 18,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3",
+      "min": [-0.1875, -0.15, 0.15],
+      "max": [0.1875, 0.15, 0.15]
+    },
+    {
+      "bufferView": 19,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3",
+      "min": [-0.15, 1.43, 0.25],
+      "max": [0.15, 1.55, 0.25]
+    },
+    {
+      "bufferView": 20,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 21,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 22,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 23,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 24,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 25,
+      "componentType": 5123,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 26,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 27,
+      "componentType": 5123,
+      "count": 24,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 28,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3",
+      "min": [-0.375, 1.75, 0.125],
+      "max": [0.375, 2.0625, 0.125]
+    },
+    {
+      "bufferView": 29,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 30,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 31,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 32,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 33,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 34,
+      "componentType": 5123,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 35,
+      "componentType": 5126,
+      "count": 9,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 36,
+      "componentType": 5123,
+      "count": 24,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 37,
+      "componentType": 5126,
+      "count": 2,
+      "type": "MAT4"
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 108,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 216,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 360,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 432,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 576,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 720,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 792,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 936,
+      "byteLength": 48,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 984,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1092,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1200,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1344,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1416,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1560,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1704,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1776,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1920,
+      "byteLength": 48,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 1968,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2076,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2184,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2292,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2436,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2508,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2652,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2796,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 2868,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3012,
+      "byteLength": 48,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3060,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3168,
+      "byteLength": 108,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3276,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3420,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3492,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3636,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3780,
+      "byteLength": 72,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3852,
+      "byteLength": 144,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3996,
+      "byteLength": 48,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 4044,
+      "byteLength": 128
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "rigged_morph.bin",
+      "byteLength": 4172
+    }
+  ]
+}

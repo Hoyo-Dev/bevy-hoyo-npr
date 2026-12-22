@@ -10,6 +10,13 @@
       "attributes": ["POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "COLOR_0", "_SMOOTH_NORMAL"],
       "primitives": ["body", "face", "hair", "metal"],
       "features": []
+    },
+    {
+      "id": "golden_rigged_morph",
+      "path": "meshes/rigged_morph.gltf",
+      "attributes": ["POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "COLOR_0", "_SMOOTH_NORMAL", "JOINTS_0", "WEIGHTS_0"],
+      "primitives": ["body", "face", "eyes", "hair"],
+      "features": ["skin", "morph"]
     }
   ],
   "textures": [
