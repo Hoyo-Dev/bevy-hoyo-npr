@@ -7,6 +7,7 @@
 //! layout/skinning/morph reuse and a post-`MainPass` render pass sharing the
 //! main depth buffer.
 
+pub mod edge_light;
 pub mod phase;
 pub mod probe;
 

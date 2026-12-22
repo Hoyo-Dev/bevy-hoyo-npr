@@ -23,6 +23,7 @@ import super::common::math::{
 };
 import super::common::lighting::{
     genshin_hard_specular, analytic_hair_highlight, zzz_stylized_ggx,
+    depth_edge_light_falloff,
 };
 import super::common::ramp::{
     genshin_ramp_u, genshin_zone, genshin_ramp_row_v, blend_day_night,
@@ -35,12 +36,30 @@ import super::common::sdf::{
 // View uniforms and the scene directional light list (group 0, Bevy built-in).
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
 
+// Screen-space depth edge light helpers (OUT-02). `prepass_depth` /
+// `prepass_normal` are only defined when DEPTH_PREPASS / NORMAL_PREPASS are
+// active; the calls below are additionally guarded by those shader-defs.
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::prepass::utils as prepass_utils;
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
+
 const GENSHIN_SPEC_SHININESS: f32 = 32.0;
 const GENSHIN_HAIR_SHININESS: f32 = 16.0;
 const GENSHIN_METAL_DIFFUSE_GAIN: f32 = 2.0;
 const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
 const ZZZ_HAIR_SHININESS: f32 = 16.0;
 const FACE_SDF_SOFTNESS: f32 = 0.1;
+
+// Mirrors `src/outline/edge_light.rs` (OUT-02 CPU reference).
+const EDGE_LIGHT_BASE_PIXELS: f32 = 1.5;
+const EDGE_LIGHT_REFERENCE_DEPTH: f32 = 5.0;
+const EDGE_LIGHT_MIN_PIXEL_SCALE: f32 = 0.5;
+const EDGE_LIGHT_MAX_PIXEL_SCALE: f32 = 3.0;
+const EDGE_LIGHT_RELATIVE_DEPTH_THRESHOLD: f32 = 0.02;
+const EDGE_LIGHT_MIN_DEPTH_THRESHOLD: f32 = 0.01;
+const EDGE_LIGHT_STRENGTH: f32 = 0.65;
+const MAY_DISCARD_ALPHA_THRESHOLD: f32 = 0.5;
 
 struct AnimeMaterialUniform {
     material_kind: u32,
@@ -143,6 +162,14 @@ fn anime_face_sdf_shadow(uv: vec2<f32>, light_dir: vec3<f32>) -> f32 {
 @if(PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Alpha discard guard shared with the main pass so masked materials keep
+    // their prepass depth/normal consistent (MAY_DISCARD shader-def).
+    @if(MAY_DISCARD && VERTEX_UVS_A) {
+        let prepass_alpha = textureSample(base_color_texture, base_color_sampler, in.uv).a;
+        if (prepass_alpha < MAY_DISCARD_ALPHA_THRESHOLD) {
+            discard;
+        }
+    }
     // Prepass writes view-space normals (DepthPrepass / NormalPrepass).
     // Material preset and lighting branches stay in the main entry below.
     var normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -154,6 +181,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    @if(MAY_DISCARD && VERTEX_UVS_A) {
+        let discard_alpha = textureSample(base_color_texture, base_color_sampler, in.uv).a;
+        if (discard_alpha < MAY_DISCARD_ALPHA_THRESHOLD) {
+            discard;
+        }
+    }
     var color = vec3<f32>(1.0);
 
     @if(PRESET_ZZZ) {
@@ -400,8 +433,64 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    @if(DEPTH_EDGE_LIGHT_ENABLED)
-    color = color * (1.0 + 0.0 * material.reserved.y);
+    // Screen-space depth edge light (OUT-02): read DepthPrepass + NormalPrepass,
+    // project the view-space normal onto screen XY, compare linear depths at a
+    // depth-scaled fixed pixel offset, and add an illuminated rim.
+    @if(DEPTH_EDGE_LIGHT_ENABLED && !PREPASS_PIPELINE && DEPTH_PREPASS && NORMAL_PREPASS) {
+        let edge_current_view_z = depth_ndc_to_view_z(in.position.z);
+        let edge_view_depth = max(abs(edge_current_view_z), 1e-4);
+
+        let edge_prepass_normal = prepass_utils::prepass_normal(in.position, 0u);
+        let edge_view_normal = safe_normalize(
+            (view.view_from_world * vec4<f32>(edge_prepass_normal, 0.0)).xyz
+        );
+        var edge_screen_dir = vec2<f32>(0.0, 1.0);
+        let edge_screen_xy_len = length(edge_view_normal.xy);
+        if (edge_screen_xy_len > 1e-4) {
+            edge_screen_dir = edge_view_normal.xy / edge_screen_xy_len;
+        }
+
+        let edge_pixel_scale = clamp(
+            edge_view_depth / EDGE_LIGHT_REFERENCE_DEPTH,
+            EDGE_LIGHT_MIN_PIXEL_SCALE,
+            EDGE_LIGHT_MAX_PIXEL_SCALE,
+        );
+        let edge_offset_pixels = EDGE_LIGHT_BASE_PIXELS * edge_pixel_scale;
+        let edge_max_coord = max(view.viewport.zw - vec2<f32>(1.0), vec2<f32>(0.0));
+        let edge_sample_coord = clamp(
+            in.position.xy + edge_screen_dir * edge_offset_pixels,
+            vec2<f32>(0.0),
+            edge_max_coord,
+        );
+        let edge_sample_depth_ndc = prepass_utils::prepass_depth(
+            vec4<f32>(edge_sample_coord, 0.0, 0.0),
+            0u,
+        );
+
+        var edge_weight_01 = 1.0;
+        if (edge_sample_depth_ndc > 1e-6) {
+            let edge_sample_view_z = depth_ndc_to_view_z(edge_sample_depth_ndc);
+            let edge_depth_delta = abs(edge_sample_view_z - edge_current_view_z);
+            let edge_threshold = max(
+                edge_view_depth * EDGE_LIGHT_RELATIVE_DEPTH_THRESHOLD,
+                EDGE_LIGHT_MIN_DEPTH_THRESHOLD,
+            );
+            edge_weight_01 = smoothstep(
+                edge_threshold,
+                edge_threshold * 2.0,
+                edge_depth_delta,
+            );
+        }
+
+        let edge_light_dir = genshin_light_direction();
+        let edge_to_view = safe_normalize(view.world_position - in.world_position.xyz);
+        let edge_falloff = depth_edge_light_falloff(
+            edge_weight_01,
+            dot(edge_prepass_normal, edge_light_dir),
+            dot(edge_prepass_normal, edge_to_view),
+        );
+        color = color + vec3<f32>(1.0, 0.97, 0.92) * (edge_falloff * EDGE_LIGHT_STRENGTH);
+    }
     @if(HAIR_SHADOW_ENABLED)
     color = color * (1.0 + 0.0 * material.reserved.y);
 

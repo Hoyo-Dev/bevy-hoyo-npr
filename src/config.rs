@@ -408,6 +408,124 @@ impl AnimeDayNight {
     }
 }
 
+/// Camera-side default preset for the anime renderer (`docs/architecture.md` §4 / §6.1).
+///
+/// Attach to a `Camera3d` entity together with [`crate::AnimeCameraPresetPlugin`]
+/// to apply the default `Msaa::Off` / `Tonemapping::Linear` / prepass camera
+/// convention. Each boolean is intersected with the active
+/// [`AnimeQualityPreset`]; it can only disable features, never enable them
+/// beyond the quality grade.
+#[derive(Component, Reflect, Clone, Debug, PartialEq)]
+#[reflect(Component, Clone, Default, PartialEq)]
+pub struct AnimeCameraPreset {
+    pub enable_depth_edge_light: bool,
+    pub enable_hair_shadow: bool,
+    pub enable_eyebrow_overlay: bool,
+    pub enable_outline: bool,
+    pub enable_contact_shadows: bool,
+    pub enable_character_posm: bool,
+    pub enable_logc_lut: bool,
+    pub logc_lut: Option<Handle<Image>>,
+}
+
+impl Default for AnimeCameraPreset {
+    fn default() -> Self {
+        Self {
+            enable_depth_edge_light: true,
+            enable_hair_shadow: true,
+            enable_eyebrow_overlay: true,
+            enable_outline: true,
+            enable_contact_shadows: true,
+            enable_character_posm: true,
+            enable_logc_lut: true,
+            logc_lut: None,
+        }
+    }
+}
+
+/// Three-tier quality grade (`docs/architecture.md` §4 / §6.2).
+///
+/// Inserted as a global [`Resource`] by [`crate::AnimeCameraPresetPlugin`]
+/// (default `PcHigh`); a per-camera component of the same type overrides the
+/// global resource.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[reflect(Component, Resource, Clone, Default)]
+pub enum AnimeQualityPreset {
+    #[default]
+    PcHigh,
+    MobileMedium,
+    WebLow,
+}
+
+// Bevy 0.20's `#[derive(Resource)]` attaches an `IsResource` required component
+// whose hook enforces resource singleton uniqueness (removing a second value
+// inserted on another entity). The frozen contract needs `AnimeQualityPreset`
+// both as the global default resource and as a per-camera override component,
+// so the `Resource` marker is implemented manually and
+// `AnimeCameraPresetPlugin` owns the singleton resource entity + cache marker.
+impl Resource for AnimeQualityPreset {}
+
+impl AnimeQualityPreset {
+    /// Canonical string form used by manifest/extras and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PcHigh => "PcHigh",
+            Self::MobileMedium => "MobileMedium",
+            Self::WebLow => "WebLow",
+        }
+    }
+
+    /// Parse the canonical string form (case-sensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "PcHigh" => Some(Self::PcHigh),
+            "MobileMedium" => Some(Self::MobileMedium),
+            "WebLow" => Some(Self::WebLow),
+            _ => None,
+        }
+    }
+
+    /// Whether the quality grade mounts `DepthPrepass` / `NormalPrepass`.
+    pub const fn supports_prepass(self) -> bool {
+        !matches!(self, Self::WebLow)
+    }
+
+    /// Whether the screen-space depth edge light is available at this grade.
+    pub const fn supports_depth_edge_light(self) -> bool {
+        !matches!(self, Self::WebLow)
+    }
+
+    /// Whether the screen-space hair shadow mask is available at this grade.
+    pub const fn supports_hair_shadow(self) -> bool {
+        matches!(self, Self::PcHigh)
+    }
+
+    /// Whether `EyebrowOverlayPass` is available at this grade.
+    pub const fn supports_eyebrow_overlay(self) -> bool {
+        matches!(self, Self::PcHigh)
+    }
+
+    /// Whether the outline phase is available at this grade.
+    pub const fn supports_outline(self) -> bool {
+        true
+    }
+
+    /// Whether `ContactShadows` is available at this grade.
+    pub const fn supports_contact_shadows(self) -> bool {
+        !matches!(self, Self::WebLow)
+    }
+
+    /// Whether the close-up POSM shadow plugin is available at this grade.
+    pub const fn supports_character_posm(self) -> bool {
+        matches!(self, Self::PcHigh)
+    }
+
+    /// Whether the LogC LUT post-process pass is available at this grade.
+    pub const fn supports_logc_lut(self) -> bool {
+        !matches!(self, Self::WebLow)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

@@ -16,6 +16,7 @@ pub use components::*;
 pub use config::*;
 pub use face::*;
 pub use material::*;
+pub use outline::edge_light::*;
 pub use outline::*;
 pub use plugin::*;
 pub use preset::*;
