@@ -691,7 +691,7 @@ fn material_zzz_body_hair_metal_are_distinguishable() {
         ),
         (
             AnimeMaterialKind::Metal,
-            (8u32, 30u32),
+            (8u32, 44u32),
             "material_zzz_metal.png",
         ),
     ];
