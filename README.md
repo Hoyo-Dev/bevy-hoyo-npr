@@ -164,9 +164,9 @@ ignored by the CPU gate and runs with `.\scripts\check.ps1 -Gpu`.
 M3 verification status: the eyebrow overlay pass requires a depth-stencil
 format; on this machine's Vulkan backend (NVIDIA GeForce RTX 4090),
 `Depth32FloatStencil8 = true` and `Depth24PlusStencil8 = true`, and the
-`face_lab` baselines target that backend (generated and regression-run in the
-serial GPU gate slot). Web/Mobile/Metal real-device behavior and Blender 5.2
-remain **to be verified separately** in their own environments.
+`face_lab` baselines were captured on that backend and verified by the serial
+GPU gate (`.\scripts\check.ps1 -Gpu`). Web/Mobile/Metal real-device behavior
+and Blender 5.2 remain **to be verified separately** in their own environments.
 
 ## Verification
 

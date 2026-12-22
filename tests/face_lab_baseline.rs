@@ -598,8 +598,10 @@ fn face_lab_gpu_offscreen_matches_baselines_and_degrades_by_quality() {
     let mut rendered: Vec<(Scenario, RenderOutput)> = Vec::new();
 
     for scenario in Scenario::ALL {
-        let output = render_scenario(scenario)
-            .unwrap_or_else(|err| panic!("face_lab render failed for {scenario:?}: {err}"));
+        let output = render_scenario(scenario).unwrap_or_else(|err| {
+            let records = capture.0.lock().expect("log capture mutex");
+            panic!("face_lab render failed for {scenario:?}: {err}\nlogs: {records:#?}");
+        });
         assert_eq!(
             (output.image.width, output.image.height),
             (RENDER_SIZE, RENDER_SIZE)
