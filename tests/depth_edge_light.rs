@@ -353,7 +353,8 @@ fn new_edge_light_offscreen(config: OffscreenConfig) -> OffscreenApp {
         GltfPlugin::default(),
         PbrPlugin::default(),
     ));
-    app.add_plugins((AnimeCharacterPlugin, AnimeCameraPresetPlugin));
+    // `AnimeCharacterPlugin` composes `AnimeCameraPresetPlugin` exactly once.
+    app.add_plugins(AnimeCharacterPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_once());
 
     while app.plugins_state() == PluginsState::Adding {

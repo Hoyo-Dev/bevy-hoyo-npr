@@ -2,11 +2,15 @@
 
 Unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR character rendering plugin for **Bevy 0.20** (pinned to `=0.20.1`).
 
-Milestone **M1** is landing the dual-preset material pipeline: the workspace
+Milestone **M1** delivered the dual-preset material pipeline: the workspace
 provides the unified plugin composition root (`AnimeCharacterPlugin`), Golden
 manifest/glTF material conversion, runtime texture diagnostics, both WESL shading
-paths and an offscreen dual-preset baseline example. The frozen architecture and
-asset contracts live in [`docs/architecture.md`](docs/architecture.md) and
+paths and an offscreen dual-preset baseline example. Milestone **M2** adds the
+constant-screen-width dual-preset outline pass and the `AnimeCameraPreset`
+screen-space depth edge light, both wired into `AnimeCharacterPlugin` by
+default, together with the `outline_lab` offscreen example and pixel baselines.
+The frozen architecture and asset contracts live in
+[`docs/architecture.md`](docs/architecture.md) and
 [`docs/asset_spec.md`](docs/asset_spec.md); later milestones are described in
 [`docs/plan.md`](docs/plan.md).
 
@@ -67,6 +71,56 @@ background/face/body/hair/metal region means against `tests/baselines/m1_*.png`,
 checks that the presets are visually distinct, validates all eight Golden
 materials with zero texture diagnostics, and asserts no wgpu validation errors
 are logged. It is ignored by the CPU gate and runs with `.\scripts\check.ps1 -Gpu`.
+
+## M2 outline lab, quality switches and baselines
+
+`examples/outline_lab.rs` loads the Golden fixture manifest, `character.gltf`
+material definitions and textures, converts both preset material sets, and
+renders windowless 256x256 offscreen scenes with `AnimeOutline` +
+`AnimeOutlineSettings` (Genshin five-zone palette / ZZZ dynamic HSV darkening)
+and `AnimeCameraPreset` (`Msaa::Off`, `Tonemapping::Linear`, `DepthPrepass`,
+`NormalPrepass`, screen-space depth edge light). It writes
+`m2_genshin_outline.png` / `m2_zzz_outline.png` to `tests/output/` by default:
+
+```powershell
+# Headless render (default); writes tests/output/m2_*_outline.png
+cargo run --example outline_lab
+
+# Refresh the committed regression baselines in tests/baselines/
+cargo run --example outline_lab -- --update-baselines
+```
+
+The example also renders outline-off and edge-light-off variants and prints
+concise telemetry: frame/capture timing, outline mesh and vertex counts, pass
+states, and pixel coverage for outline and depth edge light.
+
+Outline and depth edge light quality controls:
+
+- Top-level plugin composition: `AnimeCharacterPlugin` mounts
+  `AnimeAssetPlugin`, `AnimeRigSyncPlugin`, `AnimeMaterialPlugin`,
+  `AnimeOutlinePlugin` and `AnimeCameraPresetPlugin` exactly once; it remains
+  safe to build under `MinimalPlugins`.
+- Outline: mark a character mesh with the `AnimeOutline` component; its
+  `AnimeOutlineSettings` controls `enabled`, screen-pixel `width`, depth clamp
+  (`depth_min` / `depth_max`), `vertex_color_weight` (`Auto` resolves to
+  vertex-color alpha for `GenshinClassic` and red for `ZzzHybridPbr`) and
+  `z_bias`. Setting `enabled = false` (or a zero weight) skips the outline shell.
+- Screen-space depth edge light: `AnimeCameraPreset` enables it on the camera
+  and adds the prepass contract (`Msaa::Off`, `DepthPrepass`, `NormalPrepass`);
+  `AnimeRenderFeatures { depth_edge_light, hair_shadow }` via
+  `set_global_render_features` gates the material shader-def
+  (`DEPTH_EDGE_LIGHT_ENABLED` / `HAIR_SHADOW_ENABLED`). Non-`Off` MSAA triggers
+  the `ANIME_MSAA_CONFLICT` diagnostic and automatically disables the
+  prepass-sampled features. `AnimeQualityPreset::{PcHigh, MobileMedium, WebLow}`
+  intersects the camera booleans with the quality matrix (`WebLow` disables
+  prepasses and edge light while keeping the basic outline).
+
+`tests/outline_lab_baseline.rs` renders both presets with outline + edge light,
+compares region means against `tests/baselines/m2_*_outline.png`, verifies that
+disabling outline and disabling depth edge light each restore a visible
+difference, checks both presets stay visually distinct, and asserts zero wgpu
+validation errors. It is ignored by the CPU gate and runs with
+`.\scripts\check.ps1 -Gpu`.
 
 ## Verification
 
