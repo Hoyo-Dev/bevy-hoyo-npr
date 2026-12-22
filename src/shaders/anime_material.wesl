@@ -35,6 +35,22 @@ import super::common::sdf::{
 };
 // View uniforms and the scene directional light list (group 0, Bevy built-in).
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
+// Scene directional shadow sampling (FACE-03). The view bind group always
+// exposes the directional shadow map + comparison sampler, so the face branch
+// can receive external StandardMaterial shadows independently of the
+// character's own NotShadowCaster self-shadow mask.
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::shadows;
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
+// Screen-space contact shadows (FACE-03). Mirrors Bevy's PBR
+// `calculate_contact_shadow` raymarch over the shared depth prepass.
+@if(CONTACT_SHADOWS && DEPTH_PREPASS && !PREPASS_PIPELINE)
+import bevy_pbr::render::mesh_view_bindings::{contact_shadows_settings, globals, depth_prepass_texture};
+@if(CONTACT_SHADOWS && DEPTH_PREPASS && !PREPASS_PIPELINE)
+import bevy_pbr::render::utils::interleaved_gradient_noise;
+@if(CONTACT_SHADOWS && DEPTH_PREPASS && !PREPASS_PIPELINE)
+import bevy_pbr::ssr::raymarch;
 
 // Screen-space depth edge light helpers (OUT-02). `prepass_depth` /
 // `prepass_normal` are only defined when DEPTH_PREPASS / NORMAL_PREPASS are
@@ -42,7 +58,7 @@ import bevy_pbr::render::mesh_view_bindings::{view, lights};
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::prepass::utils as prepass_utils;
 @if(!PREPASS_PIPELINE)
-import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
+import bevy_pbr::render::view_transformations::{depth_ndc_to_view_z, position_world_to_ndc};
 // Screen-space hair mask (FACE-02). The R8Unorm mask shares the view
 // transmission texture slot (view bind group bindings 24/25), keeping the
 // frozen material 1..=12 texture/sampler layout intact.
@@ -65,6 +81,10 @@ const EDGE_LIGHT_RELATIVE_DEPTH_THRESHOLD: f32 = 0.02;
 const EDGE_LIGHT_MIN_DEPTH_THRESHOLD: f32 = 0.01;
 const EDGE_LIGHT_STRENGTH: f32 = 0.65;
 const MAY_DISCARD_ALPHA_THRESHOLD: f32 = 0.5;
+
+// Mirrors `src/face/contact_shadow.rs` (FACE-03 CPU reference).
+const FACE_SHADOW_MAX_DARKENING: f32 = 0.55;
+const CONTACT_SHADOW_MIN_MULTIPLIER: f32 = 0.55;
 
 // Mirrors `src/face/hair_shadow.rs` (FACE-02 CPU reference).
 const HAIR_SHADOW_REFERENCE_DEPTH: f32 = 5.0;
@@ -196,6 +216,81 @@ fn anime_hair_shadow_mask(frag_coord: vec4<f32>, viewport_size: vec2<f32>) -> f3
     return falloff * HAIR_SHADOW_STRENGTH;
 }
 
+// External scene directional shadow visibility for the main directional light
+// (FACE-03): 1.0 = lit, 0.0 = fully shadowed. Returns 1.0 when shadows are
+// disabled on the light, so scenes without shadow maps are pixel-identical to
+// the pre-FACE-03 baseline.
+@if(!PREPASS_PIPELINE)
+fn anime_directional_shadow_visibility(
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    frag_coord: vec2<f32>,
+) -> f32 {
+    if (lights.n_directional_lights == 0u) {
+        return 1.0;
+    }
+    let light = &lights.directional_lights[0u];
+    if ((light.flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u) {
+        return 1.0;
+    }
+    let view_z = dot(
+        vec4<f32>(
+            view.view_from_world[0].z,
+            view.view_from_world[1].z,
+            view.view_from_world[2].z,
+            view.view_from_world[3].z,
+        ),
+        world_position,
+    );
+    return clamp(
+        shadows::fetch_directional_shadow(
+            0u,
+            world_position,
+            world_normal,
+            view_z,
+            frag_coord,
+        ),
+        0.0,
+        1.0,
+    );
+}
+
+// Screen-space contact shadow visibility (FACE-03), mirroring Bevy's PBR
+// `calculate_contact_shadow`: 1.0 = lit, 0.0 = fully occluded. Only compiled
+// when the camera has both `ContactShadows` and `DepthPrepass`.
+@if(CONTACT_SHADOWS && DEPTH_PREPASS && !PREPASS_PIPELINE)
+fn anime_contact_shadow_visibility(
+    world_position: vec3<f32>,
+    frag_coord: vec2<f32>,
+    light_dir: vec3<f32>,
+) -> f32 {
+    let steps = contact_shadows_settings.linear_steps;
+    if (steps == 0u) {
+        return 1.0;
+    }
+    let noise = interleaved_gradient_noise(frag_coord, globals.frame_count);
+    let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
+    var rm = raymarch::depth_ray_march_new_from_depth(depth_size);
+    raymarch::depth_ray_march_from_cs(&rm, position_world_to_ndc(world_position));
+    raymarch::depth_ray_march_to_ws(
+        &rm,
+        world_position + light_dir * contact_shadows_settings.length,
+    );
+    rm.linear_steps = steps;
+    rm.depth_thickness_linear_z = contact_shadows_settings.thickness;
+    rm.march_behind_surfaces = true;
+    rm.jitter = noise;
+    let rm_result = raymarch::depth_ray_march_march(&rm);
+    if (rm_result.hit) {
+        return clamp(
+            (rm_result.hit_penetration_frac - 0.5) / (1.0 - 0.5),
+            0.0,
+            1.0,
+        );
+    }
+    return 1.0;
+}
+
 // Deterministic tangent fallback when the mesh has no TANGENT attribute.
 fn genshin_fallback_tangent(normal: vec3<f32>) -> vec3<f32> {
     let candidate = cross(normal, vec3<f32>(0.0, 1.0, 0.0));
@@ -258,6 +353,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     var color = vec3<f32>(1.0);
     var hair_shadow = 0.0;
+    var face_shadow = 0.0;
     @if(HAIR_SHADOW_ENABLED && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE) {
         @if(FACE_SDF_ENABLED) {
             if (material.material_kind == 1u) {
@@ -301,7 +397,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let to_view = safe_normalize(view.world_position - in.world_position.xyz);
         let half_dir = safe_normalize(light_dir + to_view);
 
-        var face_shadow = 0.0;
         @if(FACE_SDF_ENABLED) {
             face_shadow = anime_face_sdf_shadow(uv, light_dir);
         }
@@ -427,7 +522,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let to_view = safe_normalize(view.world_position - in.world_position.xyz);
         let half_dir = safe_normalize(light_dir + to_view);
 
-        var face_shadow = 0.0;
         @if(FACE_SDF_ENABLED) {
             face_shadow = anime_face_sdf_shadow(uv, light_dir);
         }
@@ -509,6 +603,53 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         @if(HAS_MATCAP_ARRAY) {
             let matcap_sample = textureSample(matcap_array_texture, matcap_array_sampler, uv, 0);
             color = color * matcap_sample.a;
+        }
+    }
+
+    // FACE-03: external scene directional/contact shadow on the face, with a
+    // minimum multiplier floor so an already-shadowed FaceSDF/bang region is
+    // not double-darkened to black. Only face materials (material_kind == 1)
+    // consume scene shadows through this path.
+    @if(FACE_SDF_ENABLED && !PREPASS_PIPELINE) {
+        if (material.material_kind == 1u) {
+            var face_scene_visibility = anime_directional_shadow_visibility(
+                in.world_position,
+                safe_normalize(in.world_normal),
+                in.position.xy,
+            );
+            @if(CONTACT_SHADOWS && DEPTH_PREPASS) {
+                face_scene_visibility *= anime_contact_shadow_visibility(
+                    in.world_position.xyz,
+                    in.position.xy,
+                    genshin_light_direction(),
+                );
+            }
+            let scene_shadow = 1.0 - clamp(face_scene_visibility, 0.0, 1.0);
+            let existing_shadow = max(
+                clamp(face_shadow, 0.0, 1.0),
+                clamp(hair_shadow, 0.0, 1.0),
+            );
+            let allowed_darkening = FACE_SHADOW_MAX_DARKENING * (1.0 - existing_shadow);
+            let face_multiplier = 1.0 - scene_shadow * allowed_darkening;
+            color = color * face_multiplier;
+        }
+    }
+
+    // FACE-03: contact shadows on non-face anime surfaces (body/collar/feet)
+    // with a safe minimum multiplier.
+    @if(CONTACT_SHADOWS && DEPTH_PREPASS && !PREPASS_PIPELINE) {
+        if (material.material_kind != 1u) {
+            let contact_visibility = anime_contact_shadow_visibility(
+                in.world_position.xyz,
+                in.position.xy,
+                genshin_light_direction(),
+            );
+            let contact_multiplier = mix(
+                CONTACT_SHADOW_MIN_MULTIPLIER,
+                1.0,
+                clamp(contact_visibility, 0.0, 1.0),
+            );
+            color = color * contact_multiplier;
         }
     }
 
