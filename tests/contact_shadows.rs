@@ -684,6 +684,12 @@ where
 #[test]
 #[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
 fn offscreen_contact_shadows_self_mask_and_external_shadow() {
+    // Isolate FACE-03 from the process-global edge-light / hair-shadow switches
+    // so quality-tier prepass differences cannot leak into the baselines.
+    bevy_hoyo_npr::set_global_render_features(bevy_hoyo_npr::AnimeRenderFeatures {
+        depth_edge_light: false,
+        hair_shadow: false,
+    });
     let capture = ErrorLogCapture::default();
     let subscriber = bevy::log::tracing_subscriber::registry().with(capture.clone());
     let _log_guard = tracing::subscriber::set_default(subscriber);
@@ -975,6 +981,8 @@ fn offscreen_contact_shadows_self_mask_and_external_shadow() {
     let reloaded = common::offscreen::load_png(offscreen_output_path("face03_contact_on.png"))
         .expect("contact shadow PNG should reload");
     assert_eq!((reloaded.width, reloaded.height), (256, 256));
+
+    bevy_hoyo_npr::set_global_render_features(bevy_hoyo_npr::AnimeRenderFeatures::default());
 
     let errors = capture.0.lock().expect("error log mutex");
     for error in errors.iter() {
