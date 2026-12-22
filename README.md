@@ -3,9 +3,11 @@
 Unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR character rendering plugin for **Bevy 0.20** (pinned to `=0.20.1`).
 
 This repository is in the initial `FND-01` skeleton stage: the workspace, plugin
-stub, offline tooling stub and verification gates are in place; rendering
-features will be added by the follow-up issues described in
-[`docs/plan.md`](docs/plan.md).
+stub, offline tooling stub and verification gates are in place; the frozen
+architecture and asset contracts are in
+[`docs/architecture.md`](docs/architecture.md) and
+[`docs/asset_spec.md`](docs/asset_spec.md), and rendering features will be added
+by the follow-up issues described in [`docs/plan.md`](docs/plan.md).
 
 Contributor and agent rules live in [`AGENTS.md`](AGENTS.md), with detailed
 conventions in [`docs/agents/`](docs/agents/).
@@ -34,6 +36,8 @@ architecture and milestones are documented in [`docs/plan.md`](docs/plan.md).
 bevy_hoyo_npr          # root library crate + examples
 crates/hoyo-npr-tools  # placeholder Rust CLI stub (SDF/texture tools in TOOL-01)
 docs/plan.md           # architecture plan and roadmap
+docs/architecture.md   # frozen module boundaries, material layout and render passes (FND-02)
+docs/asset_spec.md     # frozen texture/glTF/golden fixture asset contract (FND-02)
 scripts/check.ps1      # local verification script
 ```
 
