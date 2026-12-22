@@ -188,7 +188,10 @@ fn camera_preset_default_assembly_and_quality_override() {
     let medium = world.get::<AnimeCameraPreset>(medium_camera).unwrap();
     assert!(medium.enable_depth_edge_light);
     assert!(medium.enable_contact_shadows);
-    assert!(!medium.enable_hair_shadow);
+    assert!(
+        medium.enable_hair_shadow,
+        "MobileMedium keeps the hair shadow master switch for the proxy pass"
+    );
     assert!(!medium.enable_eyebrow_overlay);
     assert!(!medium.enable_character_posm);
 
@@ -353,7 +356,8 @@ fn new_edge_light_offscreen(config: OffscreenConfig) -> OffscreenApp {
         GltfPlugin::default(),
         PbrPlugin::default(),
     ));
-    app.add_plugins((AnimeCharacterPlugin, AnimeCameraPresetPlugin));
+    // `AnimeCharacterPlugin` composes `AnimeCameraPresetPlugin` exactly once.
+    app.add_plugins(AnimeCharacterPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_once());
 
     while app.plugins_state() == PluginsState::Adding {

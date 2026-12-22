@@ -11,6 +11,7 @@ use crate::config::{
 };
 use crate::face::AnimeRigSyncPlugin;
 use crate::material::AnimeMaterialPlugin;
+use crate::outline::{AnimeOutlinePlugin, edge_light::AnimeCameraPresetPlugin};
 use crate::preset::{AnimePreset, AnimePresetKey};
 
 // Mark optional dependencies as used until their integrations land in TOOL-03.
@@ -46,14 +47,28 @@ pub struct AnimeCharacterPlugin;
 impl Plugin for AnimeCharacterPlugin {
     fn build(&self, app: &mut App) {
         register_anime_types(app);
-        // Composition root: mount asset diagnostics/conversion, rig sync and
-        // materials exactly once. `AnimeAssetPlugin` owns the diagnostic
-        // message registration; `AnimeRigSyncPlugin` guards its own
-        // initialization so the compatibility add inside `AnimeMaterialPlugin`
-        // becomes a no-op; `AnimeMaterialPlugin` itself skips headless apps
-        // without an `AssetServer` (e.g. `MinimalPlugins` smoke tests).
-        app.add_plugins(AnimeAssetPlugin);
-        app.add_plugins(AnimeRigSyncPlugin);
-        app.add_plugins(AnimeMaterialPlugin);
+        // Composition root: mount asset diagnostics/conversion, rig sync,
+        // materials, the outline render phase and the camera preset exactly
+        // once. Each guard also keeps advanced users from colliding when they
+        // add a sub-plugin standalone before/after the root plugin.
+        // `AnimeRigSyncPlugin` guards its own initialization so the
+        // compatibility add inside `AnimeMaterialPlugin` becomes a no-op, and
+        // both material/outline plugins skip headless apps without an
+        // `AssetServer` (e.g. `MinimalPlugins` smoke tests).
+        if !app.is_plugin_added::<AnimeAssetPlugin>() {
+            app.add_plugins(AnimeAssetPlugin);
+        }
+        if !app.is_plugin_added::<AnimeRigSyncPlugin>() {
+            app.add_plugins(AnimeRigSyncPlugin);
+        }
+        if !app.is_plugin_added::<AnimeMaterialPlugin>() {
+            app.add_plugins(AnimeMaterialPlugin);
+        }
+        if !app.is_plugin_added::<AnimeOutlinePlugin>() {
+            app.add_plugins(AnimeOutlinePlugin);
+        }
+        if !app.is_plugin_added::<AnimeCameraPresetPlugin>() {
+            app.add_plugins(AnimeCameraPresetPlugin);
+        }
     }
 }
