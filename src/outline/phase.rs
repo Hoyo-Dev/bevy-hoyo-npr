@@ -28,11 +28,13 @@ use bevy::{
     asset::UntypedAssetId,
     camera::visibility::ViewVisibility,
     core_pipeline::{Core3d, Core3dSystems},
+    ecs::system::{SystemParamItem, lifetimeless::SRes},
     log::error,
     mesh::{MeshVertexAttributeId, VertexFormat},
     pbr::{
         DrawMesh, MeshPipeline, MeshPipelineKey, MeshPipelineSystems, RenderMeshInstances,
-        SetMeshBindGroup, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, ViewKeyCache,
+        SetMaterialBindGroup, SetMeshBindGroup, SetMeshViewBindGroup,
+        SetMeshViewBindingArrayBindGroup, ViewKeyCache,
     },
     prelude::*,
     render::{
@@ -48,25 +50,29 @@ use bevy::{
         render_phase::{
             AddRenderCommand, BinnedPhaseItem, BinnedRenderPhasePlugin, BinnedRenderPhaseType,
             CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, PhaseItem,
-            PhaseItemBatchSetKey, PhaseItemExtraIndex, SetItemPipeline, ViewBinnedRenderPhases,
+            PhaseItemBatchSetKey, PhaseItemExtraIndex, RenderCommand, RenderCommandResult,
+            SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
-            CachedRenderPipelineId, Face, PipelineCache, RenderPassDescriptor,
-            RenderPipelineDescriptor, SpecializedMeshPipeline, SpecializedMeshPipelineError,
-            SpecializedMeshPipelines, StoreOp, VertexAttribute,
+            AsBindGroup, BindGroup, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+            BindGroupLayoutEntry, BindingType, Buffer, BufferBindingType, BufferInitDescriptor,
+            BufferUsages, CachedRenderPipelineId, Face, PipelineCache, RenderPassDescriptor,
+            RenderPipelineDescriptor, ShaderStages, SpecializedMeshPipeline,
+            SpecializedMeshPipelineError, SpecializedMeshPipelines, StoreOp, VertexAttribute,
         },
-        renderer::{RenderContext, ViewQuery},
+        renderer::{RenderContext, RenderDevice, ViewQuery},
         sync_world::{MainEntity, MainEntityHashSet},
         view::{
             ExtractedView, NoIndirectDrawing, RenderVisibleEntities, RetainedViewEntity,
             ViewDepthStencilTexture, ViewTarget,
         },
     },
-    shader::Shader,
+    shader::{Shader, ShaderDefVal},
 };
 
 use crate::{
-    AnimeMaterialPreset, AnimeOutline, AnimeOutlineSettings, AnimePreset, smooth_normal_attribute,
+    AnimeCharacterMaterial, AnimeMaterialPreset, AnimeOutline, AnimeOutlineSettings, AnimePreset,
+    outline_weight_channel_code, resolve_outline_weight_channel, smooth_normal_attribute,
 };
 
 use super::AnimeRenderSet;
@@ -74,11 +80,54 @@ use super::AnimeRenderSet;
 /// Logical embedded path of the `AnimeOutlinePhase` shader.
 pub const ANIME_OUTLINE_SHADER_PATH: &str = "embedded://bevy_hoyo_npr/shaders/anime_outline.wesl";
 
-/// Debug outline color (linear) written for the `GenshinClassic` preset.
+/// Legacy OUT-03 debug outline color (linear) kept for API compatibility.
+///
+/// OUT-04 replaced the debug output with the production preset colors
+/// (`GENSHIN_OUTLINE_PALETTE` / dynamic ZZZ HSV darkening).
 pub const ANIME_OUTLINE_DEBUG_COLOR_GENSHIN: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 
-/// Debug outline color (linear) written for the `ZzzHybridPbr` preset.
+/// Legacy OUT-03 debug outline color (linear) kept for API compatibility.
 pub const ANIME_OUTLINE_DEBUG_COLOR_ZZZ: [f32; 4] = [0.0, 1.0, 1.0, 1.0];
+
+/// Bind group index of the shared `AnimeCharacterMaterial` layout.
+const MATERIAL_BIND_GROUP_INDEX: usize = 3;
+/// Bind group index of the per-settings outline uniform.
+const OUTLINE_SETTINGS_BIND_GROUP_INDEX: usize = 4;
+
+/// Packed, hashable `AnimeOutlineSettings` passed to the outline shader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AnimeOutlineSettingsKey {
+    width_bits: u32,
+    depth_min_bits: u32,
+    depth_max_bits: u32,
+    z_bias_bits: u32,
+    weight_channel: u32,
+}
+
+impl AnimeOutlineSettingsKey {
+    /// Resolve `Auto` from `preset` and pack the settings values bit-exactly.
+    fn from_settings(settings: &AnimeOutlineSettings, preset: AnimePreset) -> Self {
+        let resolved = resolve_outline_weight_channel(preset, settings.vertex_color_weight);
+        Self {
+            width_bits: settings.width.to_bits(),
+            depth_min_bits: settings.depth_min.to_bits(),
+            depth_max_bits: settings.depth_max.to_bits(),
+            z_bias_bits: settings.z_bias.to_bits(),
+            weight_channel: outline_weight_channel_code(resolved),
+        }
+    }
+
+    /// 32-byte uniform payload matching `AnimeOutlineUniform` in WESL.
+    fn uniform_bytes(self) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        bytes[0..4].copy_from_slice(&f32::from_bits(self.width_bits).to_le_bytes());
+        bytes[4..8].copy_from_slice(&f32::from_bits(self.depth_min_bits).to_le_bytes());
+        bytes[8..12].copy_from_slice(&f32::from_bits(self.depth_max_bits).to_le_bytes());
+        bytes[12..16].copy_from_slice(&f32::from_bits(self.z_bias_bits).to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.weight_channel.to_le_bytes());
+        bytes
+    }
+}
 
 /// Shader-def pushed when the specialized mesh provides `_SMOOTH_NORMAL`.
 ///
@@ -109,29 +158,61 @@ pub fn anime_outline_entity_selected(
 }
 
 /// Extract metadata stored per marked main-world entity.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct OutlineExtractInfo {
     preset: u8,
+    settings: AnimeOutlineSettingsKey,
 }
 
 /// Render-world resource holding visible extracted outline entities.
 #[derive(Resource, Default, Deref, DerefMut)]
 struct RenderOutlineEntities(HashMap<MainEntity, OutlineExtractInfo>);
 
-/// Tracks which main entities are currently binned per view so visibility or
-/// `AnimeOutlineSettings.enabled` changes remove stale bins cleanly.
+/// Tracks which main entities are currently binned per view together with the
+/// snapshot they were queued with so visibility, settings or preset changes
+/// remove/re-add stale bins cleanly.
 #[derive(Resource, Default, Deref, DerefMut)]
-struct QueuedOutlineEntities(HashMap<RetainedViewEntity, MainEntityHashSet>);
+struct QueuedOutlineEntities(HashMap<RetainedViewEntity, HashMap<MainEntity, OutlineExtractInfo>>);
 
 /// Render resource wrapping the reused [`MeshPipeline`] and outline shader.
 #[derive(Resource, Clone)]
 struct AnimeOutlinePipeline {
     mesh_pipeline: MeshPipeline,
     shader: Handle<Shader>,
+    material_layout: BindGroupLayoutDescriptor,
+    settings_layout: BindGroupLayoutDescriptor,
+}
+
+/// GPU bind group layout for the per-settings outline uniform (group 4).
+#[derive(Resource, Clone)]
+struct AnimeOutlineSettingsLayout {
+    layout: BindGroupLayout,
+}
+
+/// Per-frame settings uniform bind groups keyed by packed settings.
+#[derive(Resource, Default)]
+struct RenderOutlineSettingsBindGroups {
+    entries: HashMap<AnimeOutlineSettingsKey, (Buffer, BindGroup)>,
+}
+
+fn outline_settings_layout_descriptor() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "anime_outline_settings_layout",
+        &[BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    )
 }
 
 /// Pipeline specialization key: the inherited [`MeshPipelineKey`] plus the
-/// static preset selector used by the `anime_outline.wesl` skeleton.
+/// static preset selector and per-settings layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct AnimeOutlineKey {
     mesh_key: MeshPipelineKey,
@@ -149,6 +230,8 @@ pub struct AnimeOutlineBatchSetKey {
     pub draw_function: DrawFunctionId,
     /// Mesh allocation slabs of the instance.
     pub slabs: MeshSlabs,
+    /// Packed `AnimeOutlineSettings` bound at group 4.
+    pub outline_settings: AnimeOutlineSettingsKey,
 }
 
 impl PhaseItemBatchSetKey for AnimeOutlineBatchSetKey {
@@ -236,15 +319,46 @@ impl BinnedPhaseItem for AnimeOutlinePhase {
 }
 
 /// Draw command chain for outline meshes: reuses the standard mesh pipeline
-/// view, mesh/skinning/morph bind groups and indirect draw commands. No
-/// material bind group is required by the OUT-03 skeleton shader.
+/// view, mesh/skinning/morph bind groups, the shared main
+/// `AnimeCharacterMaterial` bind group (group 3), the outline settings uniform
+/// bind group (group 4) and indirect draw commands.
 type DrawAnimeOutline = (
     SetItemPipeline,
     SetMeshViewBindGroup<0>,
     SetMeshViewBindingArrayBindGroup<1>,
     SetMeshBindGroup<2>,
+    SetMaterialBindGroup<MATERIAL_BIND_GROUP_INDEX>,
+    SetAnimeOutlineSettingsBindGroup,
     DrawMesh,
 );
+
+/// Binds the per-settings outline uniform at group 4 for an outline phase item.
+struct SetAnimeOutlineSettingsBindGroup;
+
+impl RenderCommand<AnimeOutlinePhase> for SetAnimeOutlineSettingsBindGroup {
+    type Param = SRes<RenderOutlineSettingsBindGroups>;
+    type ViewQuery = ();
+    type ItemQuery = ();
+
+    #[inline]
+    fn render<'w>(
+        item: &AnimeOutlinePhase,
+        _view: (),
+        _item_query: Option<()>,
+        bind_groups: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let bind_groups = bind_groups.into_inner();
+        let Some((_, bind_group)) = bind_groups
+            .entries
+            .get(&item.batch_set_key.outline_settings)
+        else {
+            return RenderCommandResult::Skip;
+        };
+        pass.set_bind_group(OUTLINE_SETTINGS_BIND_GROUP_INDEX, bind_group, &[]);
+        RenderCommandResult::Success
+    }
+}
 
 /// Specializes the outline pipeline from [`MeshPipeline`].
 ///
@@ -274,6 +388,10 @@ impl SpecializedMeshPipeline for AnimeOutlinePipeline {
             "PRESET_GENSHIN"
         };
         descriptor.vertex.shader_defs.push(preset_def.into());
+        descriptor.vertex.shader_defs.push(ShaderDefVal::UInt(
+            "MATERIAL_BIND_GROUP".into(),
+            MATERIAL_BIND_GROUP_INDEX as u32,
+        ));
 
         // Reuse the mesh's existing vertex buffer layout: append the custom
         // `_SMOOTH_NORMAL` attribute at the next free shader location instead
@@ -313,7 +431,19 @@ impl SpecializedMeshPipeline for AnimeOutlinePipeline {
             fragment.shader = self.shader.clone();
             fragment.entry_point = Some("fragment".into());
             fragment.shader_defs.push(preset_def.into());
+            fragment.shader_defs.push(ShaderDefVal::UInt(
+                "MATERIAL_BIND_GROUP".into(),
+                MATERIAL_BIND_GROUP_INDEX as u32,
+            ));
         }
+
+        // Reuse the main material bind group layout at group 3 and add the
+        // per-settings outline uniform layout at group 4.
+        descriptor.set_layout(MATERIAL_BIND_GROUP_INDEX, self.material_layout.clone());
+        descriptor.set_layout(
+            OUTLINE_SETTINGS_BIND_GROUP_INDEX,
+            self.settings_layout.clone(),
+        );
 
         // Inverted hull: cull front faces and draw the expanded back-face shell.
         descriptor.primitive.cull_mode = Some(Face::Front);
@@ -330,17 +460,61 @@ fn init_anime_outline_pipeline(
     mut commands: Commands,
     mesh_pipeline: Res<MeshPipeline>,
     asset_server: Res<AssetServer>,
+    render_device: Res<RenderDevice>,
 ) {
     let shader = asset_server.load(ANIME_OUTLINE_SHADER_PATH);
+    let material_layout =
+        <AnimeCharacterMaterial as AsBindGroup>::bind_group_layout_descriptor(&render_device);
+    let settings_layout = outline_settings_layout_descriptor();
+    let settings_bgl = render_device
+        .create_bind_group_layout(settings_layout.label.as_ref(), &settings_layout.entries);
+    commands.insert_resource(AnimeOutlineSettingsLayout {
+        layout: settings_bgl,
+    });
     commands.insert_resource(AnimeOutlinePipeline {
         mesh_pipeline: mesh_pipeline.clone(),
         shader,
+        material_layout,
+        settings_layout,
     });
+}
+
+/// Builds one uniform buffer + bind group per unique extracted settings key.
+fn prepare_anime_outline_settings_bind_groups(
+    render_device: Res<RenderDevice>,
+    outline_entities: Res<RenderOutlineEntities>,
+    settings_layout: Res<AnimeOutlineSettingsLayout>,
+    mut bind_groups: ResMut<RenderOutlineSettingsBindGroups>,
+) {
+    bind_groups.entries.clear();
+    let mut prepared = std::collections::HashSet::new();
+    for info in outline_entities.values() {
+        let key = info.settings;
+        if !prepared.insert(key) {
+            continue;
+        }
+        let bytes = key.uniform_bytes();
+        let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("anime_outline_settings_uniform"),
+            contents: &bytes,
+            usage: BufferUsages::UNIFORM,
+        });
+        let bind_group = render_device.create_bind_group(
+            "anime_outline_settings_bind_group",
+            &settings_layout.layout,
+            &[BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        );
+        bind_groups.entries.insert(key, (buffer, bind_group));
+    }
 }
 
 #[allow(clippy::type_complexity)]
 fn extract_anime_outline_entities(
     mut outline_entities: ResMut<RenderOutlineEntities>,
+    materials: Option<Extract<Res<Assets<AnimeCharacterMaterial>>>>,
     query: Extract<
         Query<
             (
@@ -348,25 +522,43 @@ fn extract_anime_outline_entities(
                 &ViewVisibility,
                 Option<&AnimeOutlineSettings>,
                 Option<&AnimeMaterialPreset>,
+                Option<&MeshMaterial3d<AnimeCharacterMaterial>>,
             ),
             With<AnimeOutline>,
         >,
     >,
 ) {
     outline_entities.clear();
-    for (entity, visibility, settings, preset_override) in &query {
+    let material_assets: Option<&Assets<AnimeCharacterMaterial>> =
+        materials.as_deref().map(|assets| &**assets);
+    for (entity, visibility, settings, preset_override, character_material) in &query {
+        // Ordinary `StandardMaterial` (or otherwise non-character) meshes
+        // never enter the outline queue, even if they carry the marker.
+        let Some(character_material) = character_material else {
+            continue;
+        };
         if !anime_outline_entity_selected(visibility.get(), true, settings) {
             continue;
         }
-        let preset = if matches!(
-            preset_override.map(|preset| preset.preset),
-            Some(AnimePreset::ZzzHybridPbr)
-        ) {
+        let preset = material_assets
+            .and_then(|assets| assets.get(&character_material.0))
+            .map(|material| material.preset)
+            .or_else(|| preset_override.map(|preset| preset.preset))
+            .unwrap_or_default();
+        let settings = settings.cloned().unwrap_or_default();
+        let packed = AnimeOutlineSettingsKey::from_settings(&settings, preset);
+        let preset_code = if matches!(preset, AnimePreset::ZzzHybridPbr) {
             1
         } else {
             0
         };
-        outline_entities.insert(MainEntity::from(entity), OutlineExtractInfo { preset });
+        outline_entities.insert(
+            MainEntity::from(entity),
+            OutlineExtractInfo {
+                preset: preset_code,
+                settings: packed,
+            },
+        );
     }
 }
 
@@ -446,19 +638,23 @@ fn queue_anime_outline_meshes(
         let previous = queued_entities
             .entry(view.retained_view_entity)
             .or_default();
-        let previous_snapshot: Vec<MainEntity> = previous.iter().copied().collect();
-        for main_entity in previous_snapshot {
-            if !visible_outline_entities
+        let previous_snapshot: Vec<(MainEntity, OutlineExtractInfo)> = previous
+            .iter()
+            .map(|(&entity, &info)| (entity, info))
+            .collect();
+        for (main_entity, previous_info) in previous_snapshot {
+            let current = visible_outline_entities
                 .iter()
-                .any(|&(_, visible, _)| visible == main_entity)
-            {
+                .find(|&&(_, visible, _)| visible == main_entity)
+                .map(|&(_, _, info)| info);
+            if current != Some(previous_info) {
                 phase.remove(main_entity);
                 previous.remove(&main_entity);
             }
         }
 
         for (render_entity, main_entity, info) in visible_outline_entities {
-            if previous.contains(&main_entity) {
+            if previous.get(&main_entity) == Some(&info) {
                 continue;
             }
 
@@ -478,6 +674,7 @@ fn queue_anime_outline_meshes(
                 mesh_key,
                 preset: info.preset,
             };
+            let settings_key = info.settings;
 
             let pipeline_id = match pipelines.specialize(
                 &pipeline_cache,
@@ -497,6 +694,7 @@ fn queue_anime_outline_meshes(
                     pipeline: pipeline_id,
                     draw_function,
                     slabs,
+                    outline_settings: settings_key,
                 },
                 AnimeOutlineBinKey {
                     asset_id: mesh_instance.mesh_asset_id().untyped(),
@@ -508,7 +706,7 @@ fn queue_anime_outline_meshes(
                     &gpu_preprocessing_support,
                 ),
             );
-            previous.insert(main_entity);
+            previous.insert(main_entity, info);
         }
     }
 
@@ -579,6 +777,7 @@ pub(crate) fn build_anime_outline_phase(app: &mut App) {
         .add_render_command::<AnimeOutlinePhase, DrawAnimeOutline>()
         .init_gpu_resource::<RenderOutlineEntities>()
         .init_gpu_resource::<QueuedOutlineEntities>()
+        .init_gpu_resource::<RenderOutlineSettingsBindGroups>()
         .init_gpu_resource::<SpecializedMeshPipelines<AnimeOutlinePipeline>>()
         .add_systems(
             RenderStartup,
@@ -587,6 +786,10 @@ pub(crate) fn build_anime_outline_phase(app: &mut App) {
         .add_systems(
             ExtractSchedule,
             (extract_anime_outline_entities, extract_anime_outline_phases),
+        )
+        .add_systems(
+            Render,
+            prepare_anime_outline_settings_bind_groups.in_set(RenderSystems::PrepareResources),
         )
         .add_systems(
             Render,

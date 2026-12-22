@@ -26,7 +26,7 @@ use std::{
 use bevy::prelude::ChildOf;
 use bevy::{
     app::{PluginsState, ScheduleRunnerPlugin, TaskPoolPlugin},
-    asset::{AssetPlugin, AssetServer, LoadState},
+    asset::{AssetPlugin, AssetServer, LoadState, RenderAssetUsages},
     camera::{CameraPlugin, RenderTarget, visibility::NoFrustumCulling},
     core_pipeline::{
         CorePipelinePlugin,
@@ -54,7 +54,7 @@ use bevy::{
     prelude::*,
     render::{
         RenderPlugin,
-        render_resource::{TextureFormat, TextureUsages},
+        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
         renderer::RenderAdapterInfo,
     },
     time::TimePlugin,
@@ -63,9 +63,11 @@ use bevy::{
 };
 use bevy_hoyo_npr::{
     ANIME_OUTLINE_DEBUG_COLOR_GENSHIN, ANIME_OUTLINE_DEBUG_COLOR_ZZZ, ANIME_OUTLINE_SHADER_PATH,
-    ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF, AnimeAssetPlugin, AnimeOutline, AnimeOutlinePlugin,
-    AnimeOutlineSettings, AnimeRenderSet, anime_outline_entity_selected,
-    anime_outline_settings_enabled, anime_outline_smooth_normal_format, smooth_normal_attribute,
+    ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF, AnimeAssetPlugin, AnimeCharacterMaterial,
+    AnimeMaterialConfig, AnimeMaterialPlugin, AnimeOutline, AnimeOutlinePlugin,
+    AnimeOutlineSettings, AnimePreset, AnimeRenderSet, anime_outline_entity_selected,
+    anime_outline_settings_enabled, anime_outline_smooth_normal_format, genshin_outline_color,
+    smooth_normal_attribute,
 };
 use common::{
     golden_gen::rigged_morph,
@@ -165,6 +167,7 @@ fn new_outline_offscreen(config: OffscreenConfig) -> OffscreenApp {
     ));
     app.add_plugins((
         AnimeAssetPlugin,
+        AnimeMaterialPlugin,
         AnimeOutlinePlugin,
         ScheduleRunnerPlugin::run_once(),
     ));
@@ -258,8 +261,29 @@ where
     }
 }
 
+fn linear_to_srgb_channel(value: f32) -> u8 {
+    let clamped = value.clamp(0.0, 1.0);
+    let encoded = if clamped <= 0.003_130_8 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round() as u8
+}
+
+fn expected_genshin_zone0_outline_bytes() -> [u8; 3] {
+    let color = genshin_outline_color([1.0, 1.0, 1.0, 0.1]);
+    [
+        linear_to_srgb_channel(color[0]),
+        linear_to_srgb_channel(color[1]),
+        linear_to_srgb_channel(color[2]),
+    ]
+}
+
+/// Matches the production Genshin zone-0 outline color after sRGB encoding.
 fn is_debug_magenta(pixel: [u8; 4]) -> bool {
-    pixel[0] >= 200 && pixel[2] >= 200 && pixel[1] <= 80
+    let expected = expected_genshin_zone0_outline_bytes();
+    (0..3).all(|channel| pixel[channel].abs_diff(expected[channel]) <= 18)
 }
 
 fn count_debug_pixels(image: &CapturedImage, region: PixelRegion) -> u32 {
@@ -338,7 +362,12 @@ impl Resolver for OutlineShaderSources {
             PathOrigin::Package(package) => {
                 let canonical = package.rsplit('/').next().unwrap_or(package.as_str());
                 if canonical == "constants" {
-                    return Ok(Cow::Borrowed("const MATERIAL_BIND_GROUP = 2;\n"));
+                    return Ok(Cow::Borrowed(
+                        "const MATERIAL_BIND_GROUP = 3;\n\
+                         const MAX_DIRECTIONAL_LIGHTS = 10;\n\
+                         const MAX_CASCADES_PER_LIGHT = 4;\n\
+                         const MAX_RECT_LIGHTS = 8;\n",
+                    ));
                 }
                 let mut key = canonical.to_string();
                 for component in &path.components {
@@ -467,10 +496,10 @@ fn outline_shader_sources() -> Result<&'static OutlineShaderSources, String> {
                             );
                         }
                     }
-                    sources.insert(
-                        OUTLINE_SHADER_ROOT_MODULE.to_string(),
-                        include_str!("../src/shaders/anime_outline.wesl").to_string(),
-                    );
+                    let crate_shader_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("src")
+                        .join("shaders");
+                    collect_wesl_sources(&crate_shader_dir, "bevy_hoyo_npr::shaders", &mut sources);
                     return Ok(OutlineShaderSources { sources });
                 }
             }
@@ -656,27 +685,53 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
         added
     };
 
-    let colors = [
-        Color::srgb_u8(60, 180, 80),   // body
-        Color::srgb_u8(255, 200, 190), // face
-        Color::srgb_u8(250, 230, 30),  // eyes (unmarked control, yellow)
-        Color::srgb_u8(200, 60, 40),   // hair
-    ];
     let (head_joint, face_entity, marked_entities) = {
         let world = offscreen.app.world_mut();
-        let materials: Vec<Handle<StandardMaterial>> = {
-            let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-            colors
-                .into_iter()
-                .map(|color| {
-                    materials.add(StandardMaterial {
-                        base_color: color,
-                        unlit: true,
-                        ..StandardMaterial::default()
-                    })
-                })
-                .collect()
+        let solid_image = |bytes: [u8; 4], format: TextureFormat| {
+            Image::new(
+                Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                bytes.to_vec(),
+                format,
+                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            )
         };
+        let (base_color, packed_map_a, ramp_lut) = {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            let base_color = images.add(solid_image(
+                [255, 255, 255, 255],
+                TextureFormat::Rgba8UnormSrgb,
+            ));
+            // LightMap.a = 26/255 ≈ 0.102 selects Genshin outline zone 0.
+            let packed_map_a =
+                images.add(solid_image([255, 255, 255, 26], TextureFormat::Rgba8Unorm));
+            let ramp_lut = images.add(solid_image([255, 255, 255, 255], TextureFormat::Rgba8Unorm));
+            (base_color, packed_map_a, ramp_lut)
+        };
+        let character_material = world.resource_mut::<Assets<AnimeCharacterMaterial>>().add(
+            AnimeCharacterMaterial::new(
+                AnimePreset::GenshinClassic,
+                AnimeMaterialConfig::default(),
+                base_color,
+                None,
+                Some(packed_map_a),
+                None,
+                ramp_lut,
+                None,
+            ),
+        );
+        let eyes_material =
+            world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: Color::srgb_u8(250, 230, 30),
+                    unlit: true,
+                    ..StandardMaterial::default()
+                });
         let root_joint = world.spawn((Transform::IDENTITY, Name::new("Root"))).id();
         let head_joint = world
             .spawn((
@@ -687,10 +742,10 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
             .id();
         let mut face_entity: Option<Entity> = None;
         let mut marked_entities = Vec::new();
-        for (index, (part_name, mesh_handle)) in mesh_handles.into_iter().enumerate() {
+        for (part_name, mesh_handle) in mesh_handles.into_iter() {
+            let is_outlined = part_name != "eyes";
             let mut entity = world.spawn((
                 Mesh3d(mesh_handle),
-                MeshMaterial3d(materials[index].clone()),
                 SkinnedMesh {
                     inverse_bindposes: inverse_bindposes_handle.clone(),
                     joints: vec![root_joint, head_joint],
@@ -700,17 +755,24 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
                 NoFrustumCulling,
                 Name::new(format!("Outline{part_name}")),
             ));
+            if is_outlined {
+                entity.insert((
+                    MeshMaterial3d(character_material.clone()),
+                    AnimeOutline,
+                    AnimeOutlineSettings {
+                        width: 4.0,
+                        ..AnimeOutlineSettings::default()
+                    },
+                ));
+            } else {
+                entity.insert(MeshMaterial3d(eyes_material.clone()));
+            }
             if part_name == "face" {
                 entity.insert(MeshMorphWeights::Value { weights: vec![0.0] });
                 face_entity = Some(entity.id());
             }
             // Fixture markers: body/face/hair carry AnimeOutline, eyes does not.
-            if part_name != "eyes" {
-                entity.insert(AnimeOutline);
-                // Hair exercises explicit default settings; face toggles later.
-                if part_name != "body" {
-                    entity.insert(AnimeOutlineSettings::default());
-                }
+            if is_outlined {
                 marked_entities.push(entity.id());
             }
         }
@@ -739,11 +801,11 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
         "[outline_phase] base debug pixels: full={base_debug} head={base_head_debug} body={base_body_debug} background={base_background_debug}"
     );
     assert!(
-        base_debug > 500,
+        base_debug > 300,
         "AnimeOutlinePhase must draw visible debug pixels, got {base_debug}"
     );
     assert!(
-        base_head_debug > 100 && base_body_debug > 100,
+        base_head_debug > 80 && base_body_debug > 80,
         "outline debug pixels must cover skinned character parts (head={base_head_debug}, body={base_body_debug})"
     );
     assert_eq!(
@@ -790,11 +852,11 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
         "[outline_phase] Head pose debug pixels={pose_debug} head mask diff={pose_head_diff} body mask diff={pose_body_diff}"
     );
     assert!(
-        pose_debug > 500,
+        pose_debug > 300,
         "outline phase must keep drawing after Head bone rotation, got {pose_debug}"
     );
     assert!(
-        pose_head_diff > 500,
+        pose_head_diff > 300,
         "rotating Head must move the skinned outline pixels in the head region, diff={pose_head_diff}"
     );
     assert!(
@@ -832,11 +894,11 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
         "[outline_phase] puff morph debug pixels={puff_debug} head mask diff={puff_head_diff} body mask diff={puff_body_diff}"
     );
     assert!(
-        puff_debug > 500,
+        puff_debug > 300,
         "outline phase must keep drawing with puff morph active, got {puff_debug}"
     );
     assert!(
-        puff_head_diff > 500,
+        puff_head_diff > 300,
         "puff morph weight 1.0 must move the morphed outline pixels, diff={puff_head_diff}"
     );
     assert!(
@@ -873,8 +935,8 @@ fn offscreen_outline_phase_renders_marked_meshes_and_follows_skin_morph() {
     let reloaded_base = load_png(&base_path).expect("baseline outline PNG should reload");
     assert_eq!((reloaded_base.width, reloaded_base.height), (256, 256));
     assert!(
-        count_debug_pixels(&reloaded_base, full_region) > 500,
-        "saved baseline PNG must show magenta outline debug pixels"
+        count_debug_pixels(&reloaded_base, full_region) > 300,
+        "saved baseline PNG must show production Genshin outline pixels"
     );
     load_png(&pose_path).expect("Head-pose outline PNG should reload");
     load_png(&puff_path).expect("puff-morph outline PNG should reload");

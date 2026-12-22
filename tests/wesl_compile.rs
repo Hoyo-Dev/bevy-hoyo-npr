@@ -111,7 +111,7 @@ impl Resolver for SourceResolver {
             // Mirrors the `constants` module Bevy generates from the view/mesh
             // shader-def values injected by `MeshPipeline` at runtime.
             return Ok(Cow::Owned(
-                "const MATERIAL_BIND_GROUP = 2;\n\
+                "const MATERIAL_BIND_GROUP = 3;\n\
                  const MAX_DIRECTIONAL_LIGHTS = 10;\n\
                  const MAX_CASCADES_PER_LIGHT = 4;\n\
                  const MAX_RECT_LIGHTS = 8;\n"
@@ -439,6 +439,18 @@ fn anime_outline_wesl_compiles_and_validates_preset_skin_morph_matrix() {
     assert!(shader_source.contains("MORPH_TARGETS"));
     assert!(shader_source.contains("_SMOOTH_NORMAL") || shader_source.contains("smooth_normal"));
     assert!(shader_source.contains("outline_decode_oct"));
+    // OUT-04 production outline look: shared material bind group, FOV width,
+    // reverse-Z bias, Genshin 5-zone lookup and ZZZ dynamic HSV darkening.
+    assert!(shader_source.contains("super::common::math"));
+    assert!(shader_source.contains("super::common::ramp::genshin_zone"));
+    assert!(shader_source.contains("MATERIAL_BIND_GROUP"));
+    assert!(shader_source.contains("swizzle_packed_map_a"));
+    assert!(shader_source.contains("clip_from_view[1][1]"));
+    assert!(shader_source.contains("clip_position.z"));
+    assert!(shader_source.contains("genshin_outline_color"));
+    assert!(shader_source.contains("zzz_outline_color"));
+    assert!(shader_source.contains("rgb_to_hsv"));
+    assert!(shader_source.contains("hsv_to_rgb"));
 
     // Static MeshPipeline attribute shader-defs (all present on the golden
     // fixture), plus the optional `_SMOOTH_NORMAL` attribute def.
