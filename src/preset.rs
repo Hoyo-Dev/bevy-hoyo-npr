@@ -23,6 +23,23 @@ impl AnimePreset {
     pub const fn key(self) -> AnimePresetKey {
         AnimePresetKey::from_preset(self)
     }
+
+    /// Canonical string name used by manifests, extras and log output.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GenshinClassic => "GenshinClassic",
+            Self::ZzzHybridPbr => "ZzzHybridPbr",
+        }
+    }
+
+    /// Parse the canonical preset name (case-sensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "GenshinClassic" => Some(Self::GenshinClassic),
+            "ZzzHybridPbr" => Some(Self::ZzzHybridPbr),
+            _ => None,
+        }
+    }
 }
 
 /// Bitflags identifying the active preset in material pipeline specialization.
@@ -66,5 +83,22 @@ mod tests {
         assert_eq!(genshin.bits() & zzz.bits(), 0);
         assert_eq!(AnimePreset::GenshinClassic.flag(), genshin.bits());
         assert_eq!(AnimePreset::ZzzHybridPbr.key(), zzz);
+    }
+
+    #[test]
+    fn preset_canonical_strings_round_trip() {
+        assert_eq!(AnimePreset::GenshinClassic.as_str(), "GenshinClassic");
+        assert_eq!(AnimePreset::ZzzHybridPbr.as_str(), "ZzzHybridPbr");
+        assert_eq!(
+            AnimePreset::parse("GenshinClassic"),
+            Some(AnimePreset::GenshinClassic)
+        );
+        assert_eq!(
+            AnimePreset::parse("ZzzHybridPbr"),
+            Some(AnimePreset::ZzzHybridPbr)
+        );
+        for invalid in ["", "genshinclassic", "ZZZ", "Genshin", "ZzzHybridPBR"] {
+            assert_eq!(AnimePreset::parse(invalid), None);
+        }
     }
 }

@@ -1,4 +1,72 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bevy::prelude::*;
+
 use crate::{AnimeMaterialConfig, AnimeMaterialKind, AnimePreset, AnimePresetKey, PackedMapBRole};
+
+/// Process-global render feature switches that participate in material shader
+/// specialization (`DEPTH_EDGE_LIGHT_ENABLED` / `HAIR_SHADOW_ENABLED`).
+///
+/// These flags are temporarily global placeholders until OUT-02 / FACE-02 /
+/// PERF-02 wire camera preset and quality-grade switches into specialization.
+/// Defaults match the default camera preset (`PcHigh`): both features enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub struct AnimeRenderFeatures {
+    pub depth_edge_light: bool,
+    pub hair_shadow: bool,
+}
+
+impl AnimeRenderFeatures {
+    const DEPTH_EDGE_LIGHT_BIT: u32 = 1 << 0;
+    const HAIR_SHADOW_BIT: u32 = 1 << 1;
+
+    /// Pack the two flags into a stable bitmask.
+    pub const fn bits(self) -> u32 {
+        let mut bits = 0;
+        if self.depth_edge_light {
+            bits |= Self::DEPTH_EDGE_LIGHT_BIT;
+        }
+        if self.hair_shadow {
+            bits |= Self::HAIR_SHADOW_BIT;
+        }
+        bits
+    }
+
+    /// Decode flags from [`Self::bits`]; unknown bits are ignored.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self {
+            depth_edge_light: bits & Self::DEPTH_EDGE_LIGHT_BIT != 0,
+            hair_shadow: bits & Self::HAIR_SHADOW_BIT != 0,
+        }
+    }
+}
+
+impl Default for AnimeRenderFeatures {
+    fn default() -> Self {
+        Self {
+            depth_edge_light: true,
+            hair_shadow: true,
+        }
+    }
+}
+
+static GLOBAL_RENDER_FEATURES: AtomicU32 = AtomicU32::new(
+    AnimeRenderFeatures::DEPTH_EDGE_LIGHT_BIT | AnimeRenderFeatures::HAIR_SHADOW_BIT,
+);
+
+/// Return the current process-global render feature switches.
+pub fn global_render_features() -> AnimeRenderFeatures {
+    AnimeRenderFeatures::from_bits(GLOBAL_RENDER_FEATURES.load(Ordering::Relaxed))
+}
+
+/// Update the process-global render feature switches.
+///
+/// Existing material assets keep their previously built specialization key
+/// until their material asset is re-extracted; this mirrors the frozen
+/// per-material key design.
+pub fn set_global_render_features(features: AnimeRenderFeatures) {
+    GLOBAL_RENDER_FEATURES.store(features.bits(), Ordering::Relaxed);
+}
 
 /// Bitflags identifying the active preset and material features in pipeline
 /// specialization.
@@ -85,13 +153,15 @@ impl AnimeMaterialKey {
             .map(|(name, _)| *name)
     }
 
-    /// Compose a key from a preset, bound slots, and configuration.
+    /// Compose a key from a preset, bound slots, configuration and render
+    /// feature switches.
     pub(crate) fn from_parts(
         preset: AnimePreset,
         has_normal_map: bool,
         has_packed_map_b: bool,
         has_matcap_array: bool,
         config: &AnimeMaterialConfig,
+        render_features: AnimeRenderFeatures,
     ) -> Self {
         let mut key = Self::from_preset(preset);
         if has_normal_map {
@@ -108,6 +178,12 @@ impl AnimeMaterialKey {
             && effective_role == PackedMapBRole::FaceSdf
         {
             key = Self(key.0 | Self::FACE_SDF_ENABLED.0);
+        }
+        if render_features.depth_edge_light {
+            key = Self(key.0 | Self::DEPTH_EDGE_LIGHT_ENABLED.0);
+        }
+        if render_features.hair_shadow {
+            key = Self(key.0 | Self::HAIR_SHADOW_ENABLED.0);
         }
         key
     }
@@ -211,5 +287,160 @@ mod tests {
             AnimeMaterialKey::default(),
             AnimeMaterialKey::GENSHIN_CLASSIC
         );
+    }
+
+    #[test]
+    fn keys_are_equal_hashable_and_carry_unique_identity() {
+        let a = AnimeMaterialKey::from_parts(
+            AnimePreset::GenshinClassic,
+            true,
+            true,
+            false,
+            &AnimeMaterialConfig {
+                material_kind: AnimeMaterialKind::Face,
+                ..Default::default()
+            },
+            AnimeRenderFeatures::default(),
+        );
+        let b = AnimeMaterialKey::from_parts(
+            AnimePreset::GenshinClassic,
+            true,
+            true,
+            false,
+            &AnimeMaterialConfig {
+                material_kind: AnimeMaterialKind::Face,
+                ..Default::default()
+            },
+            AnimeRenderFeatures::default(),
+        );
+        assert_eq!(a, b);
+        let mut keys = std::collections::HashSet::new();
+        keys.insert(a);
+        assert!(keys.contains(&b));
+
+        let with_prepass = a.with_prepass();
+        assert_ne!(with_prepass, a);
+        keys.insert(with_prepass);
+        assert_eq!(keys.len(), 2);
+        assert!(with_prepass.contains(AnimeMaterialKey::PREPASS_PIPELINE));
+        assert_eq!(
+            with_prepass.bits() & AnimeMaterialKey::PRESET_MASK,
+            a.bits() & AnimeMaterialKey::PRESET_MASK
+        );
+    }
+
+    #[test]
+    fn render_feature_bits_round_trip() {
+        let none = AnimeRenderFeatures {
+            depth_edge_light: false,
+            hair_shadow: false,
+        };
+        assert_eq!(none.bits(), 0);
+        assert_eq!(AnimeRenderFeatures::from_bits(0), none);
+        assert_eq!(
+            AnimeRenderFeatures::from_bits(0b11),
+            AnimeRenderFeatures::default()
+        );
+        assert_eq!(
+            AnimeRenderFeatures {
+                depth_edge_light: true,
+                hair_shadow: false,
+            }
+            .bits(),
+            1
+        );
+        assert_eq!(
+            AnimeRenderFeatures {
+                depth_edge_light: false,
+                hair_shadow: true,
+            }
+            .bits(),
+            2
+        );
+        assert_eq!(global_render_features(), AnimeRenderFeatures::default());
+    }
+
+    #[test]
+    fn key_derivation_covers_all_shader_def_bits() {
+        use AnimePreset::{GenshinClassic, ZzzHybridPbr};
+        use AnimeRenderFeatures as Features;
+
+        let face_config = AnimeMaterialConfig {
+            material_kind: AnimeMaterialKind::Face,
+            packed_map_b_role: PackedMapBRole::Auto,
+            ..Default::default()
+        };
+        let genshin_face = AnimeMaterialKey::from_parts(
+            GenshinClassic,
+            true,
+            true,
+            true,
+            &face_config,
+            Features {
+                depth_edge_light: true,
+                hair_shadow: true,
+            },
+        );
+        assert!(genshin_face.contains(AnimeMaterialKey::GENSHIN_CLASSIC));
+        assert!(!genshin_face.contains(AnimeMaterialKey::ZZZ_HYBRID_PBR));
+        assert!(genshin_face.contains(AnimeMaterialKey::HAS_NORMAL_MAP));
+        assert!(
+            !genshin_face.contains(AnimeMaterialKey::HAS_MATCAP_ARRAY),
+            "GenshinClassic never sets HAS_MATCAP_ARRAY"
+        );
+        assert!(genshin_face.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
+        assert!(genshin_face.contains(AnimeMaterialKey::DEPTH_EDGE_LIGHT_ENABLED));
+        assert!(genshin_face.contains(AnimeMaterialKey::HAIR_SHADOW_ENABLED));
+        assert!(!genshin_face.contains(AnimeMaterialKey::PREPASS_PIPELINE));
+
+        let zzz_body = AnimeMaterialKey::from_parts(
+            ZzzHybridPbr,
+            false,
+            true,
+            true,
+            &AnimeMaterialConfig::default(),
+            Features {
+                depth_edge_light: false,
+                hair_shadow: false,
+            },
+        );
+        assert!(zzz_body.contains(AnimeMaterialKey::ZZZ_HYBRID_PBR));
+        assert!(!zzz_body.contains(AnimeMaterialKey::HAS_NORMAL_MAP));
+        assert!(zzz_body.contains(AnimeMaterialKey::HAS_MATCAP_ARRAY));
+        assert!(
+            !zzz_body.contains(AnimeMaterialKey::FACE_SDF_ENABLED),
+            "Body/Mix0 packed_map_b does not enable FaceSDF"
+        );
+        assert!(!zzz_body.contains(AnimeMaterialKey::DEPTH_EDGE_LIGHT_ENABLED));
+        assert!(!zzz_body.contains(AnimeMaterialKey::HAIR_SHADOW_ENABLED));
+
+        let zzz_face = AnimeMaterialKey::from_parts(
+            ZzzHybridPbr,
+            true,
+            true,
+            false,
+            &face_config,
+            Features {
+                depth_edge_light: true,
+                hair_shadow: true,
+            },
+        );
+        assert!(zzz_face.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
+
+        // Explicit incompatible role must not accidentally enable FaceSDF.
+        let incompat_face = AnimeMaterialConfig {
+            material_kind: AnimeMaterialKind::Face,
+            packed_map_b_role: PackedMapBRole::Mix0,
+            ..Default::default()
+        };
+        let incompat_key = AnimeMaterialKey::from_parts(
+            GenshinClassic,
+            false,
+            true,
+            false,
+            &incompat_face,
+            Features::default(),
+        );
+        assert!(!incompat_key.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
     }
 }

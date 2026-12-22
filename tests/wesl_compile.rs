@@ -539,3 +539,33 @@ fn invalid_material_keys_are_rejected_and_material_key_composition_is_stable() {
         "GenshinClassic must never set HAS_MATCAP_ARRAY"
     );
 }
+
+#[test]
+fn material_shader_skeleton_wires_uniform_fields_and_swizzle_helpers() {
+    let source = include_str!("../src/shaders/anime_material.wesl");
+    for field in [
+        "material_kind",
+        "flags",
+        "specular_color",
+        "matcap_tint",
+        "swizzle_packed_map_a",
+        "swizzle_packed_map_b",
+        "packed_map_b_role",
+        "ramp_shadow_range",
+        "reserved",
+    ] {
+        assert!(
+            source.contains(field),
+            "anime_material.wesl must wire AnimeMaterialUniform field `{field}`"
+        );
+    }
+    for helper in ["swizzle_channel", "apply_channel_swizzle"] {
+        assert!(
+            source.contains(helper),
+            "anime_material.wesl must define swizzle placeholder helper `{helper}`"
+        );
+    }
+    assert!(source.contains("@if(PREPASS_PIPELINE)"));
+    assert!(source.contains("@if(PRESET_GENSHIN)"));
+    assert!(source.contains("@if(PRESET_ZZZ)"));
+}
