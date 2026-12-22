@@ -1,15 +1,26 @@
 #![recursion_limit = "256"]
 
+use bevy::app::App;
+
 pub mod components;
+pub mod config;
+pub mod material;
 pub mod plugin;
 pub mod preset;
 
 pub use components::*;
+pub use config::*;
+pub use material::*;
 pub use plugin::*;
 pub use preset::*;
 
 /// Bevy version this plugin is pinned to.
 pub const ENGINE_VERSION: &str = "0.20.1";
+
+/// Registers all embedded WESL shader assets owned by this crate.
+pub(crate) fn register_embedded_shaders(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "shaders/anime_material.wesl");
+}
 
 #[cfg(test)]
 mod tests {

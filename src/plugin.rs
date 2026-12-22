@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use crate::components::{AnimeEyebrowOverlay, AnimeHairPart, AnimeOutline, AnimeOutlineSettings};
+use crate::material::AnimeMaterialPlugin;
 use crate::preset::{AnimePreset, AnimePresetKey};
 
 // Mark optional dependencies as used until their integrations land in MAT-02/TOOL-03.
@@ -21,5 +22,9 @@ impl Plugin for AnimeCharacterPlugin {
             .register_type::<AnimeEyebrowOverlay>()
             .register_type::<AnimeHairPart>()
             .register_type::<AnimeOutlineSettings>();
+
+        if app.world().contains_resource::<AssetServer>() {
+            app.add_plugins(AnimeMaterialPlugin);
+        }
     }
 }
