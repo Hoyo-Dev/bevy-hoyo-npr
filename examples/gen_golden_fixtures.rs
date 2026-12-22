@@ -1,5 +1,6 @@
 //! Regenerates the deterministic synthetic golden fixture in
-//! `assets/fixtures/golden/`. Run with:
+//! `assets/fixtures/golden/` (static character plus the FND-05 rigged/morph
+//! `rigged_morph.gltf` + `rigged_morph.bin`). Run with:
 //!
 //! ```powershell
 //! cargo run --example gen_golden_fixtures

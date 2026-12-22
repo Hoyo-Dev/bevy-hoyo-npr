@@ -1,4 +1,4 @@
-# Golden Reference Asset Fixture (FND-04 static)
+# Golden Reference Asset Fixture (FND-04 static + FND-05 rigged/morph)
 
 This directory contains a fully synthetic, self-generated golden fixture for
 `bevy_hoyo_npr`. It is licensed under the repository's `MIT OR Apache-2.0` dual
@@ -6,8 +6,8 @@ license. No HoYoverse or other game assets, no external images/meshes, and no
 third-party textures are embedded; every pixel and vertex is produced by the
 deterministic generator in `tests/common/golden_gen/`.
 
-This fixture README is separate from the repository root `README.md` (FND-04 must
-not modify the root README).
+This fixture README is separate from the repository root `README.md` (FND-04/FND-05
+must not modify the root README).
 
 ## Generation and verification
 
@@ -21,6 +21,7 @@ not modify the root README).
 
   ```powershell
   cargo test --test golden_fixtures
+  cargo test --test rigged_morph_fixture
   ```
 
 - PRNG: xorshift32 (`x ^= x << 13; x ^= x >> 17; x ^= x << 5`) with fixed seed
@@ -124,11 +125,38 @@ The manifest records `mipmaps: false` and `compression: "none"` for every golden
   (`genshin_*` and `zzz_*` for body/face/hair/metal) with explicit slot mappings and
   `packed_map_b_role` / `material_kind` config values.
 
+## glTF rigged/morph mesh (`meshes/rigged_morph.gltf` + `rigged_morph.bin`)
+
+- `rigged_morph.gltf` JSON size: 15773 bytes; `rigged_morph.bin` size: 4172 bytes.
+- Scene root `GoldenRig` has children `Body`, `Face`, `Eyes`, `Hair`, `Root`; `Root`
+  has child bone `Head` at translation `[0.0, 1.75, 0.0]` carrying `AnimeHeadBoneTag`
+  extras (`skein`). `Body`/`Face` carry `AnimeOutline`, `Eyes` carries
+  `AnimeEyebrowOverlay`, and `Hair` carries `AnimeHairPart` + `AnimeOutline` +
+  `AnimeOutlineSettings`.
+- One skin (`GoldenSkin`) with joint order `[Root, Head]`, explicit
+  `inverseBindMatrices` (`Root` identity, `Head` translation `[0, -1.75, 0]`), and
+  per-vertex `JOINTS_0` (VEC4 `UNSIGNED_SHORT`) / `WEIGHTS_0` (VEC4 float) whose weights
+  sum to exactly 1.0. `body` is 100% `Root`; `eyes`/`hair` are 100% `Head`; `face`
+  blends `Head`/`Root` as rows `0.5/0.5`, `0.75/0.25`, `1.0/0.0` from bottom to top.
+- Four primitives/materials named `body`, `face`, `eyes`, `hair`; every primitive is a
+  9-vertex (3x3) planar quad grid with 24 `UNSIGNED_SHORT` indices and the full attribute
+  set `POSITION`, `NORMAL`, `TANGENT`, `TEXCOORD_0`, `COLOR_0`, `_SMOOTH_NORMAL`
+  (VEC4 float octahedral XY, `z = 0.0`, `w = 1.0`, T=+X, B=+Y, N=+Z), `JOINTS_0`,
+  `WEIGHTS_0`.
+- `face` has one morph target named `puff` (`mesh.extras.targetNames = ["puff"]`,
+  `mesh.weights = [0.0]`). Its `POSITION` deltas expand the face around its center
+  `(0.0, 1.5)`: `dx = 0.6 * x`, `dy = 0.6 * (y - 1.5)`, `dz = 0.15`, so weight `1.0`
+  visibly puffs the face outward; the grid spans x `[-0.3125, 0.3125]`, y `[1.25, 1.75]`.
+- Geometry layout (glTF coordinates): body x `[-1, 1]`, y `[0, 1]`; face y `[1.25, 1.75]`;
+  eyes x `[-0.15, 0.15]`, y `[1.43, 1.55]`, z `0.25`; hair x `[-0.375, 0.375]`,
+  y `[1.75, 2.0625]`.
+
 ## Manifest (`manifest.json`)
 
 - Schema version 1, `fixture_id = "golden"`, `generator = "bevy_hoyo_npr.golden_fixture.v1"`,
-  fixed seed `1196379204`; mesh entry `golden_static`; 14 texture entries (including all
-  four MatCap layers); one `matcap_arrays` entry `zzz_matcap`; 8 material entries.
+  fixed seed `1196379204`; mesh entries `golden_static` and `golden_rigged_morph` (features
+  `["skin", "morph"]`, primitives `body`/`face`/`eyes`/`hair`); 14 texture entries (including
+  all four MatCap layers); one `matcap_arrays` entry `zzz_matcap`; 8 material entries.
 - Every texture entry records path, role, dimensions, PNG color type/bit depth/channels,
   color space, sampler, `mipmaps: false`, `compression: "none"`, and the SHA-256 of the
   committed PNG bytes. Any fixture change must regenerate the manifest and SHA-256 values.

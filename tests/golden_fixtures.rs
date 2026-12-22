@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use common::golden_gen::gltf::{self, PARTS};
 use common::golden_gen::json::{JsonValue, parse_json};
 use common::golden_gen::png::{PngImage, decode_png};
+use common::golden_gen::rigged_morph;
 use common::golden_gen::sha256::sha256_hex;
 use common::golden_gen::textures::{
     MATCAP_COUNT, MIX0_LAYER3_A, MIX0_THRESHOLD_BYTES, SHADING_ID_BYTES, ZONE_BYTES,
@@ -103,11 +104,17 @@ fn regenerates_committed_fixture_byte_for_byte() {
         .filter(|(path, _)| path.ends_with(".png") || path.ends_with(".png.meta"))
         .map(|(_, bytes)| bytes.len())
         .sum();
+    let mesh_bytes: usize = generated
+        .iter()
+        .filter(|(path, _)| path.starts_with("meshes/"))
+        .map(|(_, bytes)| bytes.len())
+        .sum();
     println!(
-        "[golden_fixtures] {} files, total {} bytes, textures(+meta) {} bytes",
+        "[golden_fixtures] {} files, total {} bytes, textures(+meta) {} bytes, meshes {} bytes",
         generated.len(),
         total_bytes,
-        png_bytes
+        png_bytes,
+        mesh_bytes
     );
     assert!(
         total_bytes < 256 * 1024,
@@ -116,6 +123,10 @@ fn regenerates_committed_fixture_byte_for_byte() {
     assert!(
         png_bytes <= 256 * 1024,
         "textures + meta size {png_bytes} must stay within 256 KiB"
+    );
+    assert!(
+        mesh_bytes <= 256 * 1024,
+        "meshes size {mesh_bytes} must stay within 256 KiB"
     );
     for (path, bytes) in &generated {
         if path.ends_with(".png") {
@@ -158,9 +169,9 @@ fn manifest_schema_metadata_and_materials_are_valid() {
     assert_eq!(manifest.str("generator"), "bevy_hoyo_npr.golden_fixture.v1");
     assert_eq!(manifest.i64("seed"), 1_196_379_204);
 
-    // Mesh entry.
+    // Mesh entries.
     let meshes = manifest.arr("meshes");
-    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes.len(), 2);
     let mesh = &meshes[0];
     assert_eq!(mesh.str("id"), "golden_static");
     assert_eq!(mesh.str("path"), "meshes/character.gltf");
@@ -188,6 +199,42 @@ fn manifest_schema_metadata_and_materials_are_valid() {
         .collect();
     assert_eq!(primitives, vec!["body", "face", "hair", "metal"]);
     assert!(mesh.arr("features").is_empty());
+
+    let rigged_mesh = &meshes[1];
+    assert_eq!(rigged_mesh.str("id"), "golden_rigged_morph");
+    assert_eq!(rigged_mesh.str("path"), "meshes/rigged_morph.gltf");
+    assert!(golden_root().join(rigged_mesh.str("path")).is_file());
+    assert!(golden_root().join("meshes/rigged_morph.bin").is_file());
+    let rigged_attributes: Vec<&str> = rigged_mesh
+        .arr("attributes")
+        .iter()
+        .map(|value| value.as_str().expect("attribute must be a string"))
+        .collect();
+    assert_eq!(
+        rigged_attributes,
+        vec![
+            "POSITION",
+            "NORMAL",
+            "TANGENT",
+            "TEXCOORD_0",
+            "COLOR_0",
+            "_SMOOTH_NORMAL",
+            "JOINTS_0",
+            "WEIGHTS_0"
+        ]
+    );
+    let rigged_primitives: Vec<&str> = rigged_mesh
+        .arr("primitives")
+        .iter()
+        .map(|value| value.as_str().expect("primitive must be a string"))
+        .collect();
+    assert_eq!(rigged_primitives, vec!["body", "face", "eyes", "hair"]);
+    let rigged_features: Vec<&str> = rigged_mesh
+        .arr("features")
+        .iter()
+        .map(|value| value.as_str().expect("feature must be a string"))
+        .collect();
+    assert_eq!(rigged_features, vec!["skin", "morph"]);
 
     // Textures.
     let textures = manifest.arr("textures");
@@ -879,6 +926,7 @@ fn read_f32_accessor(root: &JsonValue, bin: &[u8], accessor_index: usize) -> Vec
         "VEC2" => 2,
         "VEC3" => 3,
         "VEC4" => 4,
+        "MAT4" => 16,
         other => panic!("unexpected accessor type {other}"),
     };
     let count = accessor.i64("count") as usize;
@@ -893,9 +941,13 @@ fn read_f32_accessor(root: &JsonValue, bin: &[u8], accessor_index: usize) -> Vec
 fn read_u16_accessor(root: &JsonValue, bin: &[u8], accessor_index: usize) -> Vec<u16> {
     let (accessor, data) = accessor_view(root, bin, accessor_index);
     assert_eq!(accessor.i64("componentType"), 5123);
-    assert_eq!(accessor.str("type"), "SCALAR");
+    let components = match accessor.str("type") {
+        "SCALAR" => 1usize,
+        "VEC4" => 4,
+        other => panic!("unexpected u16 accessor type {other}"),
+    };
     let count = accessor.i64("count") as usize;
-    assert_eq!(data.len(), count * 2);
+    assert_eq!(data.len(), count * components * 2);
     data.as_chunks::<2>()
         .0
         .iter()
@@ -1233,6 +1285,421 @@ fn gltf_structure_and_binary_accessors_are_valid() {
             let area2 = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
             assert!(area2 > 1e-6, "triangle must be non-degenerate");
         }
+    }
+}
+
+#[test]
+fn rigged_morph_gltf_structure_skin_morph_and_smooth_normals_are_valid() {
+    let gltf_text = read_text("meshes/rigged_morph.gltf");
+    assert!(
+        !gltf_text.contains("\\"),
+        "rigged_morph.gltf must use POSIX-style paths only"
+    );
+    assert!(gltf_text.ends_with('\n'));
+    let root = parse_json(&gltf_text).expect("rigged_morph.gltf must be valid JSON");
+    let bin = read_file("meshes/rigged_morph.bin");
+
+    assert_eq!(root.obj("asset").str("version"), "2.0");
+    assert_eq!(root.obj("asset").str("generator"), gltf::GENERATOR_NAME);
+    assert_eq!(root.i64("scene"), 0);
+    let scenes = root.arr("scenes");
+    assert_eq!(scenes.len(), 1);
+    assert_eq!(scenes[0].str("name"), "GoldenRig");
+    assert_eq!(
+        scenes[0]
+            .arr("nodes")
+            .iter()
+            .map(|node| node.as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![0]
+    );
+
+    let buffers = root.arr("buffers");
+    assert_eq!(buffers.len(), 1);
+    assert_eq!(buffers[0].str("uri"), "rigged_morph.bin");
+    assert_eq!(buffers[0].i64("byteLength") as usize, bin.len());
+    assert!(!bin.is_empty());
+
+    // Nodes and extras.skein markers.
+    let nodes = root.arr("nodes");
+    let node_names: Vec<&str> = nodes.iter().map(|node| node.str("name")).collect();
+    assert_eq!(
+        node_names,
+        vec!["GoldenRig", "Body", "Face", "Eyes", "Hair", "Root", "Head"]
+    );
+    let root_children: Vec<i64> = nodes[0]
+        .arr("children")
+        .iter()
+        .map(|value| value.as_i64().unwrap())
+        .collect();
+    assert_eq!(root_children, vec![1, 2, 3, 4, 5]);
+    let root_joint_children: Vec<i64> = nodes[5]
+        .arr("children")
+        .iter()
+        .map(|value| value.as_i64().unwrap())
+        .collect();
+    assert_eq!(root_joint_children, vec![6]);
+    for (node_index, mesh_index) in [(1usize, 0i64), (2, 1), (3, 2), (4, 3)] {
+        assert_eq!(nodes[node_index].i64("mesh"), mesh_index);
+        assert_eq!(nodes[node_index].i64("skin"), 0);
+        assert!(nodes[node_index].get("extras").is_some());
+    }
+    let has_skein = |node: &JsonValue, component: &str| {
+        node.obj("extras")
+            .arr("skein")
+            .iter()
+            .any(|entry| entry.get(component).is_some())
+    };
+    for node_index in [1usize, 2] {
+        assert!(
+            has_skein(
+                &nodes[node_index],
+                "bevy_hoyo_npr::components::AnimeOutline"
+            ),
+            "{} must carry AnimeOutline",
+            node_names[node_index]
+        );
+    }
+    assert!(has_skein(
+        &nodes[3],
+        "bevy_hoyo_npr::components::AnimeEyebrowOverlay"
+    ));
+    assert!(has_skein(
+        &nodes[4],
+        "bevy_hoyo_npr::components::AnimeHairPart"
+    ));
+    assert!(has_skein(
+        &nodes[4],
+        "bevy_hoyo_npr::components::AnimeOutline"
+    ));
+    assert!(has_skein(
+        &nodes[6],
+        "bevy_hoyo_npr::components::AnimeHeadBoneTag"
+    ));
+    let head_translation = json_number_vec(nodes[6].key("translation"));
+    assert_eq!(head_translation.len(), 3);
+    assert!((head_translation[1] - 1.75).abs() < 1e-6);
+
+    // Skin: two joints with valid inverse bind matrices.
+    let views = root.arr("bufferViews");
+    let accessors = root.arr("accessors");
+    let skins = root.arr("skins");
+    assert_eq!(skins.len(), 1);
+    let skin = &skins[0];
+    assert_eq!(
+        skin.arr("joints")
+            .iter()
+            .map(|joint| joint.as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![5, 6]
+    );
+    assert_eq!(skin.i64("skeleton"), 5);
+    let ibm_accessor_index = skin.i64("inverseBindMatrices") as usize;
+    let ibm_accessor = &accessors[ibm_accessor_index];
+    assert_eq!(ibm_accessor.str("type"), "MAT4");
+    assert_eq!(ibm_accessor.i64("componentType"), 5126);
+    assert_eq!(ibm_accessor.i64("count"), 2);
+    assert!(
+        views[ibm_accessor.i64("bufferView") as usize]
+            .get("target")
+            .is_none(),
+        "inverseBindMatrices bufferView must not declare a vertex/index target"
+    );
+    let ibm = read_f32_accessor(&root, &bin, ibm_accessor_index);
+    assert_eq!(ibm.len(), 32);
+    let expected_identity: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let expected_head: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.75, 0.0, 1.0,
+    ];
+    for (slot, expected) in [expected_identity, expected_head].iter().enumerate() {
+        for (component, expected_value) in expected.iter().enumerate() {
+            let actual = ibm[slot * 16 + component];
+            assert!(
+                (actual - expected_value).abs() <= 1e-6,
+                "inverse bind matrix {slot} component {component}: {actual} vs {expected_value}"
+            );
+        }
+    }
+
+    // Buffer views: 4-byte aligned, non-overlapping, valid targets.
+    let mut previous_end = 0usize;
+    for view in views {
+        assert_eq!(view.i64("buffer"), 0);
+        let offset = view.i64("byteOffset") as usize;
+        let length = view.i64("byteLength") as usize;
+        assert_eq!(offset % 4, 0, "bufferView offsets must be 4-byte aligned");
+        assert!(length > 0);
+        assert!(offset >= previous_end, "bufferViews must not overlap");
+        assert!(offset + length <= bin.len());
+        if let Some(target) = view.get("target").and_then(JsonValue::as_i64) {
+            assert!(target == 34962 || target == 34963);
+        }
+        previous_end = offset + length;
+    }
+    assert!(previous_end <= bin.len());
+
+    // Accessors: component/type consistency, offsets, counts, bounds.
+    for (index, accessor) in accessors.iter().enumerate() {
+        let view_index = accessor.i64("bufferView") as usize;
+        assert!(view_index < views.len());
+        let component_type = accessor.i64("componentType");
+        let component_size = match component_type {
+            5126 => 4usize,
+            5123 => 2usize,
+            other => panic!("accessor {index}: unexpected componentType {other}"),
+        };
+        let components = match accessor.str("type") {
+            "SCALAR" => 1usize,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            "MAT4" => 16,
+            other => panic!("accessor {index}: unexpected type {other}"),
+        };
+        let count = accessor.i64("count") as usize;
+        assert!(count > 0);
+        let view = &views[view_index];
+        let view_offset = view.i64("byteOffset") as usize;
+        let accessor_offset = accessor
+            .get("byteOffset")
+            .and_then(JsonValue::as_i64)
+            .unwrap_or(0) as usize;
+        assert_eq!((view_offset + accessor_offset) % component_size, 0);
+        let needed = accessor_offset + count * components * component_size;
+        assert!(
+            needed <= view.i64("byteLength") as usize,
+            "accessor {index} exceeds its bufferView"
+        );
+        if accessor.str("type") == "VEC3" && accessor.get("min").is_some() {
+            assert_eq!(json_number_vec(accessor.key("min")).len(), 3);
+            assert_eq!(json_number_vec(accessor.key("max")).len(), 3);
+        }
+    }
+
+    // Meshes, primitives, skinning attributes, morph target.
+    let meshes = root.arr("meshes");
+    assert_eq!(meshes.len(), 4);
+    let mesh_names: Vec<&str> = meshes.iter().map(|mesh| mesh.str("name")).collect();
+    assert_eq!(mesh_names, vec!["body", "face", "eyes", "hair"]);
+    for (part_index, mesh) in meshes.iter().enumerate() {
+        let part_name = rigged_morph::RIGGED_PRIMITIVES[part_index];
+        assert_eq!(mesh.arr("primitives").len(), 1);
+        let primitive = &mesh.arr("primitives")[0];
+        assert_eq!(primitive.i64("material"), part_index as i64);
+        assert_eq!(primitive.i64("mode"), 4);
+        let attributes = primitive.obj("attributes");
+        let mut attribute_names: Vec<&str> = attributes
+            .as_obj()
+            .expect("attributes object")
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        attribute_names.sort_unstable();
+        let mut expected_attribute_names = rigged_morph::RIGGED_ATTRIBUTES.to_vec();
+        expected_attribute_names.sort_unstable();
+        assert_eq!(attribute_names, expected_attribute_names);
+
+        let position_accessor = attributes.i64("POSITION") as usize;
+        let normal_accessor = attributes.i64("NORMAL") as usize;
+        let tangent_accessor = attributes.i64("TANGENT") as usize;
+        let uv_accessor = attributes.i64("TEXCOORD_0") as usize;
+        let color_accessor = attributes.i64("COLOR_0") as usize;
+        let smooth_accessor = attributes.i64("_SMOOTH_NORMAL") as usize;
+        let joints_accessor = attributes.i64("JOINTS_0") as usize;
+        let weights_accessor = attributes.i64("WEIGHTS_0") as usize;
+        let index_accessor = primitive.i64("indices") as usize;
+
+        assert_eq!(accessors[position_accessor].str("type"), "VEC3");
+        assert_eq!(accessors[position_accessor].i64("componentType"), 5126);
+        assert_eq!(accessors[normal_accessor].str("type"), "VEC3");
+        assert_eq!(accessors[tangent_accessor].str("type"), "VEC4");
+        assert_eq!(accessors[uv_accessor].str("type"), "VEC2");
+        assert_eq!(accessors[color_accessor].str("type"), "VEC4");
+        assert_eq!(accessors[smooth_accessor].str("type"), "VEC4");
+        assert_eq!(accessors[smooth_accessor].i64("componentType"), 5126);
+        assert_eq!(accessors[joints_accessor].str("type"), "VEC4");
+        assert_eq!(accessors[joints_accessor].i64("componentType"), 5123);
+        assert_eq!(accessors[weights_accessor].str("type"), "VEC4");
+        assert_eq!(accessors[weights_accessor].i64("componentType"), 5126);
+        assert_eq!(accessors[index_accessor].str("type"), "SCALAR");
+
+        let positions = read_f32_accessor(&root, &bin, position_accessor);
+        let normals = read_f32_accessor(&root, &bin, normal_accessor);
+        let tangents = read_f32_accessor(&root, &bin, tangent_accessor);
+        let uvs = read_f32_accessor(&root, &bin, uv_accessor);
+        let colors = read_f32_accessor(&root, &bin, color_accessor);
+        let smooth = read_f32_accessor(&root, &bin, smooth_accessor);
+        let joints = read_u16_accessor(&root, &bin, joints_accessor);
+        let weights = read_f32_accessor(&root, &bin, weights_accessor);
+        let indices = read_u16_accessor(&root, &bin, index_accessor);
+
+        let vertex_count = rigged_morph::VERTICES_PER_PRIMITIVE;
+        assert_eq!(positions.len(), vertex_count * 3);
+        assert_eq!(normals.len(), vertex_count * 3);
+        assert_eq!(tangents.len(), vertex_count * 4);
+        assert_eq!(uvs.len(), vertex_count * 2);
+        assert_eq!(colors.len(), vertex_count * 4);
+        assert_eq!(smooth.len(), vertex_count * 4);
+        assert_eq!(joints.len(), vertex_count * 4);
+        assert_eq!(weights.len(), vertex_count * 4);
+        assert_eq!(indices.len(), rigged_morph::INDICES_PER_PRIMITIVE);
+
+        let expected_joints = rigged_morph::expected_joints(part_name);
+        let expected_weights = rigged_morph::expected_weights(part_name);
+        let expected_smooth = rigged_morph::expected_smooth_normals(part_name);
+        let mut weighted_joint_indices = HashSet::new();
+        for vertex in 0..vertex_count {
+            let n = [
+                normals[vertex * 3],
+                normals[vertex * 3 + 1],
+                normals[vertex * 3 + 2],
+            ];
+            let n_len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            assert!((n_len - 1.0).abs() < 1e-4, "normal must be unit length");
+            let t = [
+                tangents[vertex * 4],
+                tangents[vertex * 4 + 1],
+                tangents[vertex * 4 + 2],
+            ];
+            let w = tangents[vertex * 4 + 3];
+            let t_len = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            assert!((t_len - 1.0).abs() < 1e-4);
+            assert!(w == 1.0 || w == -1.0);
+            let dot = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+            assert!(dot.abs() < 1e-4);
+
+            for axis in 0..2 {
+                let uv = uvs[vertex * 2 + axis];
+                assert!((0.0..=1.0).contains(&uv));
+            }
+            for channel in 0..4 {
+                let value = colors[vertex * 4 + channel];
+                assert!((0.0..=1.0).contains(&value));
+            }
+
+            let stored_x = smooth[vertex * 4];
+            let stored_y = smooth[vertex * 4 + 1];
+            let stored_z = smooth[vertex * 4 + 2];
+            let stored_w = smooth[vertex * 4 + 3];
+            assert!((0.0..=1.0).contains(&stored_x));
+            assert!((0.0..=1.0).contains(&stored_y));
+            assert_eq!(stored_z, 0.0);
+            assert_eq!(stored_w, 1.0);
+            for component in 0..4 {
+                assert!(
+                    (smooth[vertex * 4 + component] - expected_smooth[vertex][component]).abs()
+                        <= 1e-6
+                );
+            }
+            let decoded = gltf::decode_octahedral(stored_x, stored_y);
+            let decoded_len =
+                (decoded[0] * decoded[0] + decoded[1] * decoded[1] + decoded[2] * decoded[2])
+                    .sqrt();
+            assert!((decoded_len - 1.0).abs() < 1e-4);
+
+            let vertex_joints = [
+                joints[vertex * 4],
+                joints[vertex * 4 + 1],
+                joints[vertex * 4 + 2],
+                joints[vertex * 4 + 3],
+            ];
+            let vertex_weights = [
+                weights[vertex * 4],
+                weights[vertex * 4 + 1],
+                weights[vertex * 4 + 2],
+                weights[vertex * 4 + 3],
+            ];
+            assert_eq!(vertex_joints, expected_joints[vertex]);
+            for component in 0..4 {
+                assert!(
+                    (vertex_weights[component] - expected_weights[vertex][component]).abs() <= 1e-6
+                );
+                assert!((0.0..=1.0).contains(&vertex_weights[component]));
+            }
+            let weight_sum: f32 = vertex_weights.iter().sum();
+            assert!(
+                (weight_sum - 1.0).abs() <= 1e-6,
+                "vertex weights must sum to 1.0, got {weight_sum}"
+            );
+            for (joint, weight) in vertex_joints.iter().zip(vertex_weights.iter()) {
+                assert!(*joint < 2, "joint index must reference Root/Head");
+                if *weight > 0.0 {
+                    weighted_joint_indices.insert(*joint);
+                }
+            }
+        }
+        match part_name {
+            "body" => assert_eq!(weighted_joint_indices, HashSet::from([0u16])),
+            "face" | "eyes" | "hair" => {
+                assert!(weighted_joint_indices.contains(&1u16));
+            }
+            _ => unreachable!(),
+        }
+
+        assert_eq!(indices.len() % 3, 0);
+        for chunk in indices.as_chunks::<3>().0 {
+            for &index in chunk {
+                assert!((index as usize) < vertex_count);
+            }
+            assert!(chunk[0] != chunk[1] && chunk[1] != chunk[2] && chunk[0] != chunk[2]);
+        }
+
+        if part_name == "face" {
+            let targets = primitive.arr("targets");
+            assert_eq!(targets.len(), 1);
+            let target_accessor_index = targets[0].i64("POSITION") as usize;
+            assert_eq!(accessors[target_accessor_index].str("type"), "VEC3");
+            let deltas = read_f32_accessor(&root, &bin, target_accessor_index);
+            let expected_deltas = rigged_morph::expected_puff_deltas();
+            assert_eq!(deltas.len(), expected_deltas.len() * 3);
+            let mut max_delta = 0.0_f32;
+            for (vertex, expected) in expected_deltas.iter().enumerate() {
+                let mut delta = [0.0_f32; 3];
+                for axis in 0..3 {
+                    let actual = deltas[vertex * 3 + axis];
+                    assert!((actual - expected[axis]).abs() <= 1e-6);
+                    delta[axis] = actual;
+                }
+                max_delta = max_delta
+                    .max((delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt());
+            }
+            assert!(
+                max_delta > 0.15,
+                "puff morph target must produce a clearly assertable displacement"
+            );
+            let weights_array = mesh.arr("weights");
+            assert_eq!(weights_array.len(), 1);
+            assert_eq!(weights_array[0].as_f64(), Some(0.0));
+            let target_names: Vec<&str> = mesh
+                .obj("extras")
+                .arr("targetNames")
+                .iter()
+                .map(|value| value.as_str().expect("target name"))
+                .collect();
+            assert_eq!(target_names, vec![rigged_morph::MORPH_TARGET_NAME]);
+        } else {
+            assert!(
+                primitive.get("targets").is_none(),
+                "{part_name} primitive must not declare morph targets"
+            );
+            assert!(mesh.get("weights").is_none());
+        }
+    }
+
+    // Materials are placeholder PBR entries with hoyo_npr extras.
+    let materials = root.arr("materials");
+    assert_eq!(materials.len(), 4);
+    let material_names: Vec<&str> = materials
+        .iter()
+        .map(|material| material.str("name"))
+        .collect();
+    assert_eq!(material_names, vec!["body", "face", "eyes", "hair"]);
+    for material in materials {
+        assert!(material.key("pbrMetallicRoughness").as_obj().is_some());
+        let hoyo = material.obj("extras").obj("hoyo_npr");
+        assert_eq!(hoyo.str("preset"), "GenshinClassic");
     }
 }
 
