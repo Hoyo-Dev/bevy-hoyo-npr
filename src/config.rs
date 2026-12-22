@@ -4,6 +4,7 @@ use crate::preset::AnimePreset;
 
 /// A single channel source used by [`ChannelSwizzle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Clone)]
 pub enum SwizzleChannel {
     R,
     G,
@@ -13,8 +14,36 @@ pub enum SwizzleChannel {
     Zero,
 }
 
+impl SwizzleChannel {
+    /// Canonical string form used by manifest/extras and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::R => "R",
+            Self::G => "G",
+            Self::B => "B",
+            Self::A => "A",
+            Self::One => "One",
+            Self::Zero => "Zero",
+        }
+    }
+
+    /// Parse the canonical string form (case-sensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "R" => Some(Self::R),
+            "G" => Some(Self::G),
+            "B" => Some(Self::B),
+            "A" => Some(Self::A),
+            "One" => Some(Self::One),
+            "Zero" => Some(Self::Zero),
+            _ => None,
+        }
+    }
+}
+
 /// Channel remapping applied to `packed_map_a` / `packed_map_b` after sampling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Clone)]
 pub struct ChannelSwizzle {
     pub r: SwizzleChannel,
     pub g: SwizzleChannel,
@@ -62,6 +91,26 @@ impl ChannelSwizzle {
         ]
     }
 
+    /// Parse a four-channel swizzle from canonical channel strings.
+    pub fn parse_channels(r: &str, g: &str, b: &str, a: &str) -> Option<Self> {
+        Some(Self::new(
+            SwizzleChannel::parse(r)?,
+            SwizzleChannel::parse(g)?,
+            SwizzleChannel::parse(b)?,
+            SwizzleChannel::parse(a)?,
+        ))
+    }
+
+    /// Canonical channel strings in `(r, g, b, a)` order.
+    pub const fn channel_strs(self) -> [&'static str; 4] {
+        [
+            self.r.as_str(),
+            self.g.as_str(),
+            self.b.as_str(),
+            self.a.as_str(),
+        ]
+    }
+
     /// Encode the swizzle as four `u32` values for [`crate::AnimeMaterialUniform`].
     pub const fn to_uniform(self) -> [u32; 4] {
         [
@@ -92,6 +141,7 @@ const fn encode_swizzle_channel(channel: SwizzleChannel) -> u32 {
 
 /// Semantic role of the `packed_map_b` slot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Clone)]
 pub enum PackedMapBRole {
     #[default]
     Auto,
@@ -121,6 +171,43 @@ impl PackedMapBRole {
         }
     }
 
+    /// Whether `self` is valid for the given preset and material kind.
+    ///
+    /// `Auto` always resolves to the canonical role for the pair. Explicit
+    /// roles must match that canonical role, otherwise the asset diagnostics
+    /// layer reports `UnsupportedSlotRole` (see `docs/asset_spec.md` §2.2).
+    pub const fn is_compatible(self, preset: AnimePreset, kind: AnimeMaterialKind) -> bool {
+        match self {
+            Self::Auto => true,
+            explicit => explicit.code() == Self::Auto.resolve(preset, kind).code(),
+        }
+    }
+
+    /// Canonical string form used by manifest/extras and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::FaceSdf => "FaceSdf",
+            Self::MetalMap => "MetalMap",
+            Self::HairSpec => "HairSpec",
+            Self::Mix0 => "Mix0",
+            Self::Unused => "Unused",
+        }
+    }
+
+    /// Parse the canonical string form (case-sensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "Auto" => Some(Self::Auto),
+            "FaceSdf" => Some(Self::FaceSdf),
+            "MetalMap" => Some(Self::MetalMap),
+            "HairSpec" => Some(Self::HairSpec),
+            "Mix0" => Some(Self::Mix0),
+            "Unused" => Some(Self::Unused),
+            _ => None,
+        }
+    }
+
     /// Stable numeric encoding stored in [`crate::AnimeMaterialUniform`].
     pub const fn code(self) -> u32 {
         match self {
@@ -136,6 +223,7 @@ impl PackedMapBRole {
 
 /// Body part / material category used by shading and slot resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Clone)]
 pub enum AnimeMaterialKind {
     #[default]
     Body,
@@ -145,6 +233,27 @@ pub enum AnimeMaterialKind {
 }
 
 impl AnimeMaterialKind {
+    /// Canonical string form used by manifest/extras and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Body => "Body",
+            Self::Face => "Face",
+            Self::Hair => "Hair",
+            Self::Metal => "Metal",
+        }
+    }
+
+    /// Parse the canonical string form (case-sensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "Body" => Some(Self::Body),
+            "Face" => Some(Self::Face),
+            "Hair" => Some(Self::Hair),
+            "Metal" => Some(Self::Metal),
+            _ => None,
+        }
+    }
+
     /// Stable numeric encoding stored in [`crate::AnimeMaterialUniform`].
     pub const fn code(self) -> u32 {
         match self {
@@ -158,6 +267,7 @@ impl AnimeMaterialKind {
 
 /// Texture slot identifier matching the six-slot material layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Clone)]
 pub enum AnimeTextureSlot {
     BaseColor,
     Normal,
@@ -167,8 +277,46 @@ pub enum AnimeTextureSlot {
     MatcapArray,
 }
 
+impl AnimeTextureSlot {
+    /// Canonical string form used by manifest/extras and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BaseColor => "BaseColor",
+            Self::Normal => "Normal",
+            Self::PackedMapA => "PackedMapA",
+            Self::PackedMapB => "PackedMapB",
+            Self::RampLut => "RampLut",
+            Self::MatcapArray => "MatcapArray",
+        }
+    }
+
+    /// Parse the canonical string form (case-sensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "BaseColor" => Some(Self::BaseColor),
+            "Normal" => Some(Self::Normal),
+            "PackedMapA" => Some(Self::PackedMapA),
+            "PackedMapB" => Some(Self::PackedMapB),
+            "RampLut" => Some(Self::RampLut),
+            "MatcapArray" => Some(Self::MatcapArray),
+            _ => None,
+        }
+    }
+
+    /// All six slots in binding order (texture bindings 1, 3, 5, 7, 9, 11).
+    pub const ALL: [Self; 6] = [
+        Self::BaseColor,
+        Self::Normal,
+        Self::PackedMapA,
+        Self::PackedMapB,
+        Self::RampLut,
+        Self::MatcapArray,
+    ];
+}
+
 /// Outline vertex-color weight channel selector.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Clone)]
 pub enum AnimeOutlineWeightChannel {
     #[default]
     Auto,
@@ -176,8 +324,30 @@ pub enum AnimeOutlineWeightChannel {
     VertexColorRed,
 }
 
+impl AnimeOutlineWeightChannel {
+    /// Canonical string form used by manifest/extras and diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::VertexColorAlpha => "VertexColorAlpha",
+            Self::VertexColorRed => "VertexColorRed",
+        }
+    }
+
+    /// Parse the canonical string form (case-sensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "Auto" => Some(Self::Auto),
+            "VertexColorAlpha" => Some(Self::VertexColorAlpha),
+            "VertexColorRed" => Some(Self::VertexColorRed),
+            _ => None,
+        }
+    }
+}
+
 /// Material configuration shared by both presets.
 #[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(Clone)]
 pub struct AnimeMaterialConfig {
     pub swizzle_packed_map_a: ChannelSwizzle,
     pub swizzle_packed_map_b: ChannelSwizzle,
@@ -188,6 +358,19 @@ pub struct AnimeMaterialConfig {
     pub matcap_tint: [f32; 3],
     pub matcap_layers: u32,
     pub ramp_shadow_range: f32,
+}
+
+impl AnimeMaterialConfig {
+    /// Resolve [`Self::packed_map_b_role`] for `preset` and [`Self::material_kind`].
+    pub const fn resolved_packed_map_b_role(&self, preset: AnimePreset) -> PackedMapBRole {
+        self.packed_map_b_role.resolve(preset, self.material_kind)
+    }
+
+    /// Whether `packed_map_b_role` is compatible with `preset`.
+    pub const fn has_compatible_packed_map_b_role(&self, preset: AnimePreset) -> bool {
+        self.packed_map_b_role
+            .is_compatible(preset, self.material_kind)
+    }
 }
 
 impl Default for AnimeMaterialConfig {
@@ -208,7 +391,22 @@ impl Default for AnimeMaterialConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use bevy::reflect::{PartialReflect, ReflectRef};
+
     use super::*;
+
+    fn all_swizzle_channels() -> [SwizzleChannel; 6] {
+        [
+            SwizzleChannel::R,
+            SwizzleChannel::G,
+            SwizzleChannel::B,
+            SwizzleChannel::A,
+            SwizzleChannel::One,
+            SwizzleChannel::Zero,
+        ]
+    }
 
     #[test]
     fn swizzle_apply_supports_constants() {
@@ -226,18 +424,354 @@ mod tests {
     }
 
     #[test]
-    fn auto_packed_map_b_role_resolution() {
-        assert_eq!(
-            PackedMapBRole::Auto.resolve(AnimePreset::GenshinClassic, AnimeMaterialKind::Body),
-            PackedMapBRole::Unused
+    fn swizzle_apply_covers_permutation_and_uniform_encoding() {
+        let swapped = ChannelSwizzle::new(
+            SwizzleChannel::B,
+            SwizzleChannel::G,
+            SwizzleChannel::R,
+            SwizzleChannel::A,
         );
         assert_eq!(
-            PackedMapBRole::Auto.resolve(AnimePreset::ZzzHybridPbr, AnimeMaterialKind::Metal),
+            swapped.apply([0.25, 0.5, 0.75, 1.0]),
+            [0.75, 0.5, 0.25, 1.0]
+        );
+        assert_eq!(swapped.to_uniform(), [2, 1, 0, 3]);
+
+        let special = ChannelSwizzle::new(
+            SwizzleChannel::A,
+            SwizzleChannel::Zero,
+            SwizzleChannel::One,
+            SwizzleChannel::G,
+        );
+        assert_eq!(special.apply([0.1, 0.2, 0.3, 0.4]), [0.4, 0.0, 1.0, 0.2]);
+        assert_eq!(special.to_uniform(), [3, 5, 4, 1]);
+        assert_eq!(ChannelSwizzle::IDENTITY.to_uniform(), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn swizzle_channels_round_trip_through_canonical_strings() {
+        for channel in all_swizzle_channels() {
+            assert_eq!(SwizzleChannel::parse(channel.as_str()), Some(channel));
+        }
+        assert_eq!(
+            ChannelSwizzle::parse_channels("B", "G", "R", "A"),
+            Some(ChannelSwizzle::new(
+                SwizzleChannel::B,
+                SwizzleChannel::G,
+                SwizzleChannel::R,
+                SwizzleChannel::A
+            ))
+        );
+        assert_eq!(
+            ChannelSwizzle::parse_channels("R", "G", "B", "A")
+                .unwrap()
+                .channel_strs(),
+            ["R", "G", "B", "A"]
+        );
+        for invalid in ["", "r", "red", "One ", "0", "Zeroish"] {
+            assert_eq!(SwizzleChannel::parse(invalid), None);
+        }
+        assert_eq!(ChannelSwizzle::parse_channels("R", "G", "B", "Nope"), None);
+    }
+
+    #[test]
+    fn auto_packed_map_b_role_resolution_matrix() {
+        use AnimeMaterialKind::{Body, Face, Hair, Metal};
+        use AnimePreset::{GenshinClassic, ZzzHybridPbr};
+
+        let matrix = [
+            (GenshinClassic, Body, PackedMapBRole::Unused),
+            (GenshinClassic, Face, PackedMapBRole::FaceSdf),
+            (GenshinClassic, Hair, PackedMapBRole::HairSpec),
+            (GenshinClassic, Metal, PackedMapBRole::MetalMap),
+            (ZzzHybridPbr, Face, PackedMapBRole::FaceSdf),
+            (ZzzHybridPbr, Body, PackedMapBRole::Mix0),
+            (ZzzHybridPbr, Hair, PackedMapBRole::Mix0),
+            (ZzzHybridPbr, Metal, PackedMapBRole::Mix0),
+        ];
+        for (preset, kind, expected) in matrix {
+            assert_eq!(
+                PackedMapBRole::Auto.resolve(preset, kind),
+                expected,
+                "Auto resolution failed for {preset:?}/{kind:?}"
+            );
+            for explicit in [
+                PackedMapBRole::FaceSdf,
+                PackedMapBRole::MetalMap,
+                PackedMapBRole::HairSpec,
+                PackedMapBRole::Mix0,
+                PackedMapBRole::Unused,
+            ] {
+                assert_eq!(explicit.resolve(preset, kind), explicit);
+            }
+        }
+    }
+
+    #[test]
+    fn incompatible_explicit_packed_map_b_roles_are_detected() {
+        use AnimeMaterialKind::{Body, Face, Hair, Metal};
+        use AnimePreset::{GenshinClassic, ZzzHybridPbr};
+
+        for preset in [GenshinClassic, ZzzHybridPbr] {
+            for kind in [Body, Face, Hair, Metal] {
+                assert!(PackedMapBRole::Auto.is_compatible(preset, kind));
+                assert!(
+                    PackedMapBRole::Auto
+                        .resolve(preset, kind)
+                        .is_compatible(preset, kind)
+                );
+            }
+        }
+
+        // GenshinClassic canonical roles.
+        assert!(PackedMapBRole::Unused.is_compatible(GenshinClassic, Body));
+        assert!(PackedMapBRole::FaceSdf.is_compatible(GenshinClassic, Face));
+        assert!(PackedMapBRole::HairSpec.is_compatible(GenshinClassic, Hair));
+        assert!(PackedMapBRole::MetalMap.is_compatible(GenshinClassic, Metal));
+        assert!(!PackedMapBRole::Mix0.is_compatible(GenshinClassic, Body));
+        assert!(!PackedMapBRole::Mix0.is_compatible(GenshinClassic, Face));
+        assert!(!PackedMapBRole::FaceSdf.is_compatible(GenshinClassic, Body));
+        assert!(!PackedMapBRole::MetalMap.is_compatible(GenshinClassic, Hair));
+
+        // ZzzHybridPbr canonical roles.
+        assert!(PackedMapBRole::Mix0.is_compatible(ZzzHybridPbr, Body));
+        assert!(PackedMapBRole::Mix0.is_compatible(ZzzHybridPbr, Hair));
+        assert!(PackedMapBRole::Mix0.is_compatible(ZzzHybridPbr, Metal));
+        assert!(PackedMapBRole::FaceSdf.is_compatible(ZzzHybridPbr, Face));
+        assert!(!PackedMapBRole::MetalMap.is_compatible(ZzzHybridPbr, Metal));
+        assert!(!PackedMapBRole::HairSpec.is_compatible(ZzzHybridPbr, Hair));
+        assert!(!PackedMapBRole::Unused.is_compatible(ZzzHybridPbr, Body));
+        assert!(!PackedMapBRole::Mix0.is_compatible(ZzzHybridPbr, Face));
+    }
+
+    #[test]
+    fn config_compatibility_helpers_use_resolved_role() {
+        let genshin_mix0 = AnimeMaterialConfig {
+            material_kind: AnimeMaterialKind::Body,
+            packed_map_b_role: PackedMapBRole::Mix0,
+            ..Default::default()
+        };
+        assert!(!genshin_mix0.has_compatible_packed_map_b_role(AnimePreset::GenshinClassic));
+        assert_eq!(
+            genshin_mix0.resolved_packed_map_b_role(AnimePreset::GenshinClassic),
             PackedMapBRole::Mix0
         );
+        assert!(
+            genshin_mix0.resolved_packed_map_b_role(AnimePreset::ZzzHybridPbr)
+                == PackedMapBRole::Mix0
+        );
+
+        let auto_face = AnimeMaterialConfig {
+            material_kind: AnimeMaterialKind::Face,
+            ..Default::default()
+        };
+        assert!(auto_face.has_compatible_packed_map_b_role(AnimePreset::GenshinClassic));
         assert_eq!(
-            PackedMapBRole::FaceSdf.resolve(AnimePreset::GenshinClassic, AnimeMaterialKind::Body),
+            auto_face.resolved_packed_map_b_role(AnimePreset::GenshinClassic),
             PackedMapBRole::FaceSdf
         );
+        assert_eq!(
+            auto_face.resolved_packed_map_b_role(AnimePreset::ZzzHybridPbr),
+            PackedMapBRole::FaceSdf
+        );
+    }
+
+    #[test]
+    fn enum_string_round_trips_and_rejects_invalid_values() {
+        for role in [
+            PackedMapBRole::Auto,
+            PackedMapBRole::FaceSdf,
+            PackedMapBRole::MetalMap,
+            PackedMapBRole::HairSpec,
+            PackedMapBRole::Mix0,
+            PackedMapBRole::Unused,
+        ] {
+            assert_eq!(PackedMapBRole::parse(role.as_str()), Some(role));
+        }
+        assert_eq!(PackedMapBRole::parse("FaceSDF"), None);
+
+        for kind in [
+            AnimeMaterialKind::Body,
+            AnimeMaterialKind::Face,
+            AnimeMaterialKind::Hair,
+            AnimeMaterialKind::Metal,
+        ] {
+            assert_eq!(AnimeMaterialKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(AnimeMaterialKind::parse("body"), None);
+
+        for channel in [
+            AnimeOutlineWeightChannel::Auto,
+            AnimeOutlineWeightChannel::VertexColorAlpha,
+            AnimeOutlineWeightChannel::VertexColorRed,
+        ] {
+            assert_eq!(
+                AnimeOutlineWeightChannel::parse(channel.as_str()),
+                Some(channel)
+            );
+        }
+        assert_eq!(AnimeOutlineWeightChannel::parse("VertexColorGreen"), None);
+
+        let slots: HashSet<&'static str> = AnimeTextureSlot::ALL
+            .iter()
+            .map(|slot| slot.as_str())
+            .collect();
+        assert_eq!(
+            slots,
+            HashSet::from([
+                "BaseColor",
+                "Normal",
+                "PackedMapA",
+                "PackedMapB",
+                "RampLut",
+                "MatcapArray"
+            ])
+        );
+        for slot in AnimeTextureSlot::ALL {
+            assert_eq!(AnimeTextureSlot::parse(slot.as_str()), Some(slot));
+        }
+        assert_eq!(AnimeTextureSlot::parse("MatCapArray"), None);
+    }
+
+    #[test]
+    fn config_default_values_are_frozen() {
+        let config = AnimeMaterialConfig::default();
+        assert_eq!(config.swizzle_packed_map_a, ChannelSwizzle::IDENTITY);
+        assert_eq!(config.swizzle_packed_map_b, ChannelSwizzle::IDENTITY);
+        assert_eq!(config.packed_map_b_role, PackedMapBRole::Auto);
+        assert_eq!(config.material_kind, AnimeMaterialKind::Body);
+        assert_eq!(config.specular_color, [1.0, 1.0, 1.0]);
+        assert_eq!(config.specular_intensity, 1.0);
+        assert_eq!(config.matcap_tint, [1.0, 1.0, 1.0]);
+        assert_eq!(config.matcap_layers, 4);
+        assert_eq!(config.ramp_shadow_range, 0.5);
+    }
+
+    /// Deterministic zero-dependency encoding used to verify that every
+    /// `AnimeMaterialConfig` field round-trips losslessly through the frozen
+    /// canonical enum strings (the serde derives land with the milestone
+    /// dependency integration, since `serde` is not a direct dependency yet).
+    fn encode_config(config: &AnimeMaterialConfig) -> String {
+        let swizzle_a = config.swizzle_packed_map_a.channel_strs().join(",");
+        let swizzle_b = config.swizzle_packed_map_b.channel_strs().join(",");
+        format!(
+            "{swizzle_a};{swizzle_b};{};{};{},{},{};{};{},{},{};{};{}",
+            config.packed_map_b_role.as_str(),
+            config.material_kind.as_str(),
+            config.specular_color[0].to_bits(),
+            config.specular_color[1].to_bits(),
+            config.specular_color[2].to_bits(),
+            config.specular_intensity.to_bits(),
+            config.matcap_tint[0].to_bits(),
+            config.matcap_tint[1].to_bits(),
+            config.matcap_tint[2].to_bits(),
+            config.matcap_layers,
+            config.ramp_shadow_range.to_bits(),
+        )
+    }
+
+    fn decode_config(encoded: &str) -> AnimeMaterialConfig {
+        fn decode_f32(bits: &str) -> f32 {
+            f32::from_bits(bits.parse::<u32>().expect("f32 bit pattern"))
+        }
+
+        let parts: Vec<&str> = encoded.split(';').collect();
+        assert_eq!(parts.len(), 9);
+        let swizzle = |value: &str| {
+            let channels: Vec<&str> = value.split(',').collect();
+            assert_eq!(channels.len(), 4);
+            ChannelSwizzle::parse_channels(channels[0], channels[1], channels[2], channels[3])
+                .expect("valid swizzle channels")
+        };
+        let rgb = |value: &str| {
+            let components: Vec<&str> = value.split(',').collect();
+            assert_eq!(components.len(), 3);
+            [
+                decode_f32(components[0]),
+                decode_f32(components[1]),
+                decode_f32(components[2]),
+            ]
+        };
+        AnimeMaterialConfig {
+            swizzle_packed_map_a: swizzle(parts[0]),
+            swizzle_packed_map_b: swizzle(parts[1]),
+            packed_map_b_role: PackedMapBRole::parse(parts[2]).expect("valid role"),
+            material_kind: AnimeMaterialKind::parse(parts[3]).expect("valid kind"),
+            specular_color: rgb(parts[4]),
+            specular_intensity: decode_f32(parts[5]),
+            matcap_tint: rgb(parts[6]),
+            matcap_layers: parts[7].parse::<u32>().expect("u32 layers"),
+            ramp_shadow_range: decode_f32(parts[8]),
+        }
+    }
+
+    #[test]
+    fn config_fields_and_defaults_round_trip_without_external_dependencies() {
+        let default_config = AnimeMaterialConfig::default();
+        let decoded_default = decode_config(&encode_config(&default_config));
+        assert_eq!(decoded_default, default_config);
+
+        let custom = AnimeMaterialConfig {
+            swizzle_packed_map_a: ChannelSwizzle::new(
+                SwizzleChannel::B,
+                SwizzleChannel::G,
+                SwizzleChannel::R,
+                SwizzleChannel::One,
+            ),
+            swizzle_packed_map_b: ChannelSwizzle::new(
+                SwizzleChannel::A,
+                SwizzleChannel::Zero,
+                SwizzleChannel::R,
+                SwizzleChannel::G,
+            ),
+            packed_map_b_role: PackedMapBRole::Mix0,
+            material_kind: AnimeMaterialKind::Hair,
+            specular_color: [0.1, 0.25, 0.75],
+            specular_intensity: 1.75,
+            matcap_tint: [0.5, 0.6, 0.7],
+            matcap_layers: 6,
+            ramp_shadow_range: 0.35,
+        };
+        let encoded = encode_config(&custom);
+        let decoded = decode_config(&encoded);
+        assert_eq!(decoded, custom);
+    }
+
+    #[test]
+    fn config_reflect_field_names_and_clone_round_trip() {
+        let config = AnimeMaterialConfig {
+            packed_map_b_role: PackedMapBRole::HairSpec,
+            material_kind: AnimeMaterialKind::Hair,
+            matcap_layers: 7,
+            ramp_shadow_range: 0.4,
+            ..Default::default()
+        };
+        let reflected: &dyn PartialReflect = &config;
+        let ReflectRef::Struct(struct_ref) = reflected.reflect_ref() else {
+            panic!("AnimeMaterialConfig must reflect as a struct");
+        };
+        let names: Vec<&str> = struct_ref.iter_fields().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "swizzle_packed_map_a",
+                "swizzle_packed_map_b",
+                "packed_map_b_role",
+                "material_kind",
+                "specular_color",
+                "specular_intensity",
+                "matcap_tint",
+                "matcap_layers",
+                "ramp_shadow_range",
+            ]
+        );
+        assert_eq!(struct_ref.field_len(), 9);
+
+        let cloned: AnimeMaterialConfig = reflected
+            .reflect_clone()
+            .expect("Reflect clone must succeed")
+            .take::<AnimeMaterialConfig>()
+            .expect("Reflect clone must round-trip AnimeMaterialConfig");
+        assert_eq!(cloned, config);
     }
 }

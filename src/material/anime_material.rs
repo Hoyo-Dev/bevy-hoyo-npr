@@ -17,7 +17,7 @@ use bevy::{
 
 use crate::{AnimeMaterialConfig, AnimePreset};
 
-use super::key::{AnimeMaterialKey, SHADER_DEF_TABLE};
+use super::key::{AnimeMaterialKey, SHADER_DEF_TABLE, global_render_features};
 
 /// Number of texture bindings declared by [`AnimeCharacterMaterial`].
 pub const TEXTURE_SLOT_COUNT: usize = 6;
@@ -230,6 +230,7 @@ impl AnimeCharacterMaterial {
             packed_map_b.is_some(),
             matcap_array.is_some(),
             &config,
+            global_render_features(),
         );
         let uniform = AnimeMaterialUniform::from_config(&config, key.bits());
         Self {
@@ -259,7 +260,38 @@ impl From<&AnimeCharacterMaterial> for AnimeMaterialKey {
             material.packed_map_b.is_some(),
             material.matcap_array.is_some(),
             &material.config,
+            global_render_features(),
         )
+    }
+}
+
+fn shader_def_name(def: &ShaderDefVal) -> &str {
+    match def {
+        ShaderDefVal::Bool(name, _) | ShaderDefVal::Int(name, _) | ShaderDefVal::UInt(name, _) => {
+            name.as_ref()
+        }
+    }
+}
+
+/// Static mapping from [`AnimeMaterialKey`] bits to WESL shader-def values.
+///
+/// Only the frozen same-name shader-def table participates; Bevy's mesh/skinning
+/// defs are supplied by `MeshPipeline` and never live in the key.
+fn key_shader_defs(key: AnimeMaterialKey) -> Vec<ShaderDefVal> {
+    key.shader_def_names()
+        .map(|name| ShaderDefVal::Bool(name.into(), true))
+        .collect()
+}
+
+fn push_missing_shader_defs(target: &mut Vec<ShaderDefVal>, defs: &[ShaderDefVal]) {
+    for def in defs {
+        let name = shader_def_name(def);
+        if !target
+            .iter()
+            .any(|existing| shader_def_name(existing) == name)
+        {
+            target.push(def.clone());
+        }
     }
 }
 
@@ -272,24 +304,33 @@ impl Material for AnimeCharacterMaterial {
         ShaderRef::Path(ANIME_MATERIAL_SHADER_PATH.into())
     }
 
+    /// Character surfaces are opaque in both presets; the alpha channel of
+    /// `base_color` is reserved for masks rather than transparency sorting.
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Opaque
+    }
+
+    /// Depth/normal prepass uses the shared WESL file specialized with
+    /// `PREPASS_PIPELINE`, so the prepass stays enabled for the material.
+    fn enable_prepass() -> bool {
+        true
+    }
+
+    /// Shadow-map views share the prepass vertex pipeline.
+    fn enable_shadows() -> bool {
+        true
+    }
+
     fn specialize(
         _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let shader_defs: Vec<ShaderDefVal> = key
-            .bind_group_data
-            .shader_def_names()
-            .map(|name| ShaderDefVal::Bool(name.into(), true))
-            .collect();
-
-        descriptor
-            .vertex
-            .shader_defs
-            .extend(shader_defs.iter().cloned());
+        let shader_defs = key_shader_defs(key.bind_group_data);
+        push_missing_shader_defs(&mut descriptor.vertex.shader_defs, &shader_defs);
         if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.shader_defs.extend(shader_defs);
+            push_missing_shader_defs(&mut fragment.shader_defs, &shader_defs);
         }
         Ok(())
     }
@@ -315,4 +356,279 @@ impl Plugin for AnimeMaterialPlugin {
 /// Names of the shader-def constants that the material shader consumes.
 pub fn expected_shader_def_names() -> impl Iterator<Item = &'static str> {
     SHADER_DEF_TABLE.iter().map(|(name, _)| *name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AnimeMaterialConfig, AnimeMaterialKind, AnimeOutlineWeightChannel, AnimePreset,
+        AnimeTextureSlot, ChannelSwizzle, PackedMapBRole, SwizzleChannel,
+    };
+    use bevy::render::render_resource::ShaderType;
+
+    fn sample_material(preset: AnimePreset, config: AnimeMaterialConfig) -> AnimeCharacterMaterial {
+        AnimeCharacterMaterial::new(
+            preset,
+            config,
+            Default::default(),
+            Some(Default::default()),
+            Some(Default::default()),
+            Some(Default::default()),
+            Default::default(),
+            Some(Default::default()),
+        )
+    }
+
+    #[test]
+    fn uniform_from_config_packs_all_frozen_fields() {
+        let config = AnimeMaterialConfig {
+            swizzle_packed_map_a: ChannelSwizzle::new(
+                SwizzleChannel::B,
+                SwizzleChannel::G,
+                SwizzleChannel::R,
+                SwizzleChannel::One,
+            ),
+            swizzle_packed_map_b: ChannelSwizzle::new(
+                SwizzleChannel::A,
+                SwizzleChannel::Zero,
+                SwizzleChannel::R,
+                SwizzleChannel::G,
+            ),
+            packed_map_b_role: PackedMapBRole::Mix0,
+            material_kind: AnimeMaterialKind::Hair,
+            specular_color: [0.1, 0.2, 0.3],
+            specular_intensity: 1.75,
+            matcap_tint: [0.4, 0.5, 0.6],
+            matcap_layers: 6,
+            ramp_shadow_range: 0.35,
+        };
+        let uniform = AnimeMaterialUniform::from_config(&config, 0x1AB);
+        assert_eq!(uniform.material_kind, 2, "Hair encodes to 2");
+        assert_eq!(uniform.flags, 0xAB, "flags keep only the low 8 key bits");
+        assert_eq!(uniform.specular_color, [0.1, 0.2, 0.3, 1.75]);
+        assert_eq!(uniform.matcap_tint, [0.4, 0.5, 0.6, 6.0]);
+        assert_eq!(uniform.swizzle_packed_map_a, [2, 1, 0, 4]);
+        assert_eq!(uniform.swizzle_packed_map_b, [3, 5, 0, 1]);
+        assert_eq!(uniform.packed_map_b_role, 4, "Mix0 encodes to 4");
+        assert_eq!(uniform.ramp_shadow_range, 0.35);
+        assert_eq!(uniform.reserved, [0.0; 3]);
+    }
+
+    #[test]
+    fn default_uniform_matches_default_config_and_key() {
+        let uniform = AnimeMaterialUniform::default();
+        let expected = AnimeMaterialUniform::from_config(
+            &AnimeMaterialConfig::default(),
+            AnimeMaterialKey::default().bits(),
+        );
+        assert_eq!(uniform, expected);
+        assert_eq!(uniform.material_kind, 0);
+        assert_eq!(uniform.flags, 0b0001);
+        assert_eq!(uniform.specular_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(uniform.matcap_tint, [1.0, 1.0, 1.0, 4.0]);
+        assert_eq!(uniform.swizzle_packed_map_a, [0, 1, 2, 3]);
+        assert_eq!(uniform.swizzle_packed_map_b, [0, 1, 2, 3]);
+        assert_eq!(uniform.packed_map_b_role, 0);
+        assert_eq!(uniform.ramp_shadow_range, 0.5);
+        assert_eq!(uniform.reserved, [0.0; 3]);
+    }
+
+    #[test]
+    fn uniform_gpu_layout_round_trips_and_matches_wgsl_size() {
+        let config = AnimeMaterialConfig {
+            packed_map_b_role: PackedMapBRole::MetalMap,
+            material_kind: AnimeMaterialKind::Metal,
+            specular_color: [0.25, 0.5, 0.75],
+            specular_intensity: 2.0,
+            matcap_tint: [0.75, 0.5, 0.25],
+            matcap_layers: 8,
+            ramp_shadow_range: 0.4,
+            ..Default::default()
+        };
+        let uniform = AnimeMaterialUniform::from_config(&config, 0b1010_0101);
+        let gpu = uniform.to_gpu();
+        assert_eq!(gpu.material_kind, 3);
+        assert_eq!(gpu.flags, 0b1010_0101);
+        assert_eq!(gpu.specular_color, Vec4::from_array(uniform.specular_color));
+        assert_eq!(
+            AnimeMaterialUniform::from_gpu(gpu),
+            uniform,
+            "GPU wire conversion must be lossless"
+        );
+        assert_eq!(uniform.size().get(), 112);
+    }
+
+    #[test]
+    fn material_new_syncs_uniform_flags_with_derived_key() {
+        let config = AnimeMaterialConfig {
+            material_kind: AnimeMaterialKind::Face,
+            packed_map_b_role: PackedMapBRole::FaceSdf,
+            ..Default::default()
+        };
+        let material = sample_material(AnimePreset::ZzzHybridPbr, config);
+        let key = AnimeMaterialKey::from(&material);
+        assert_eq!(material.key(), key);
+        assert_eq!(material.uniform.flags, key.bits() & 0xFF);
+        assert!(key.contains(AnimeMaterialKey::HAS_NORMAL_MAP));
+        assert!(key.contains(AnimeMaterialKey::HAS_MATCAP_ARRAY));
+        assert!(key.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
+        assert_eq!(material.uniform.reserved, [0.0; 3]);
+    }
+
+    #[test]
+    fn material_key_derivation_respects_slots_preset_and_render_features() {
+        use super::super::key::{AnimeRenderFeatures, global_render_features};
+
+        let config = AnimeMaterialConfig {
+            material_kind: AnimeMaterialKind::Face,
+            packed_map_b_role: PackedMapBRole::Auto,
+            ..Default::default()
+        };
+        let genshin = sample_material(AnimePreset::GenshinClassic, config.clone());
+        let key = AnimeMaterialKey::from(&genshin);
+        assert!(key.contains(AnimeMaterialKey::GENSHIN_CLASSIC));
+        assert!(!key.contains(AnimeMaterialKey::ZZZ_HYBRID_PBR));
+        assert!(key.contains(AnimeMaterialKey::HAS_NORMAL_MAP));
+        assert!(!key.contains(AnimeMaterialKey::HAS_MATCAP_ARRAY));
+        assert!(key.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
+        let features = global_render_features();
+        assert_eq!(
+            key.contains(AnimeMaterialKey::DEPTH_EDGE_LIGHT_ENABLED),
+            features.depth_edge_light
+        );
+        assert_eq!(
+            key.contains(AnimeMaterialKey::HAIR_SHADOW_ENABLED),
+            features.hair_shadow
+        );
+        assert_eq!(features, AnimeRenderFeatures::default());
+
+        // Missing optional slots clear their feature bits.
+        let minimal = AnimeCharacterMaterial::new(
+            AnimePreset::GenshinClassic,
+            config,
+            Default::default(),
+            None,
+            None,
+            None,
+            Default::default(),
+            None,
+        );
+        let minimal_key = AnimeMaterialKey::from(&minimal);
+        assert!(!minimal_key.contains(AnimeMaterialKey::HAS_NORMAL_MAP));
+        assert!(!minimal_key.contains(AnimeMaterialKey::HAS_MATCAP_ARRAY));
+        assert!(!minimal_key.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
+    }
+
+    #[test]
+    fn material_key_derivation_for_zzz_mix0_and_matcap() {
+        let config = AnimeMaterialConfig {
+            material_kind: AnimeMaterialKind::Metal,
+            packed_map_b_role: PackedMapBRole::Auto,
+            ..Default::default()
+        };
+        let material = sample_material(AnimePreset::ZzzHybridPbr, config);
+        let key = AnimeMaterialKey::from(&material);
+        assert!(key.contains(AnimeMaterialKey::ZZZ_HYBRID_PBR));
+        assert!(!key.contains(AnimeMaterialKey::GENSHIN_CLASSIC));
+        assert!(key.contains(AnimeMaterialKey::HAS_NORMAL_MAP));
+        assert!(key.contains(AnimeMaterialKey::HAS_MATCAP_ARRAY));
+        assert!(
+            !key.contains(AnimeMaterialKey::FACE_SDF_ENABLED),
+            "ZZZ Metal resolves packed_map_b to Mix0"
+        );
+    }
+
+    #[test]
+    fn specialize_maps_every_key_bit_to_same_name_shader_def() {
+        let genshin_all =
+            AnimeMaterialKey::from_bits(0xFD).expect("Genshin preset plus every feature bit");
+        let zzz_all = AnimeMaterialKey::from_bits(0xFE).expect("ZZZ preset plus every feature bit");
+        let mut covered = Vec::new();
+        for (key, defs) in [
+            (genshin_all, key_shader_defs(genshin_all)),
+            (zzz_all, key_shader_defs(zzz_all)),
+        ] {
+            let expected: Vec<(&str, AnimeMaterialKey)> = SHADER_DEF_TABLE
+                .iter()
+                .copied()
+                .filter(|(_, bit)| key.contains(*bit))
+                .collect();
+            assert_eq!(defs.len(), expected.len());
+            for (def, (name, _)) in defs.iter().zip(expected) {
+                match def {
+                    ShaderDefVal::Bool(def_name, enabled) => {
+                        assert_eq!(def_name.as_ref(), name);
+                        assert!(*enabled);
+                    }
+                    other => panic!("expected Bool shader def, got {other:?}"),
+                }
+            }
+            covered.extend(key.shader_def_names());
+        }
+        assert_eq!(covered.len(), 14);
+        for (index, (name, _)) in SHADER_DEF_TABLE.iter().enumerate() {
+            let expected = if index < 2 { 1 } else { 2 };
+            assert_cnt(
+                &covered,
+                name,
+                expected,
+                "preset keys cover every shader def",
+            );
+        }
+
+        let prepass = key_shader_defs(AnimeMaterialKey::ZZZ_HYBRID_PBR.with_prepass());
+        assert_eq!(
+            prepass.iter().map(shader_def_name).collect::<Vec<_>>(),
+            vec!["PRESET_ZZZ", "PREPASS_PIPELINE"]
+        );
+
+        // Bevy's PrepassPipeline already injects PREPASS_PIPELINE as a string
+        // shader-def, so specialize must not duplicate it.
+        let mut target = vec![ShaderDefVal::Bool("PREPASS_PIPELINE".into(), true)];
+        push_missing_shader_defs(&mut target, &prepass);
+        assert_eq!(
+            target
+                .iter()
+                .filter(|def| shader_def_name(def) == "PREPASS_PIPELINE")
+                .count(),
+            1
+        );
+        assert!(
+            target
+                .iter()
+                .any(|def| shader_def_name(def) == "PRESET_ZZZ")
+        );
+    }
+
+    fn assert_cnt(items: &[&'static str], needle: &str, expected: usize, context: &str) {
+        assert_eq!(
+            items.iter().filter(|item| **item == needle).count(),
+            expected,
+            "{context}: {needle}"
+        );
+    }
+
+    #[test]
+    fn material_shader_refs_and_pipeline_controls_are_frozen() {
+        assert!(matches!(
+            AnimeCharacterMaterial::fragment_shader(),
+            ShaderRef::Path(path) if path.to_string() == ANIME_MATERIAL_SHADER_PATH
+        ));
+        assert!(matches!(
+            AnimeCharacterMaterial::prepass_fragment_shader(),
+            ShaderRef::Path(path) if path.to_string() == ANIME_MATERIAL_SHADER_PATH
+        ));
+        let material = sample_material(AnimePreset::GenshinClassic, AnimeMaterialConfig::default());
+        assert_eq!(material.alpha_mode(), AlphaMode::Opaque);
+        assert!(AnimeCharacterMaterial::enable_prepass());
+        assert!(AnimeCharacterMaterial::enable_shadows());
+        assert_eq!(TEXTURE_SLOT_COUNT, 6);
+        assert_eq!(SAMPLER_SLOT_COUNT, 6);
+        assert_eq!(AnimeTextureSlot::ALL.len(), 6);
+        assert_eq!(
+            AnimeOutlineWeightChannel::parse("Auto"),
+            Some(AnimeOutlineWeightChannel::Auto)
+        );
+    }
 }
