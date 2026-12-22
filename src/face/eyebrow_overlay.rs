@@ -166,6 +166,7 @@ pub fn eyebrow_overlay_stencil_warning_once<K: Eq + Hash>(
 
 /// Adds `NoAutomaticBatching` to eyebrow/hair entities so Bevy's automatic
 /// batching cannot merge draws participating in stencil state changes.
+#[allow(clippy::type_complexity)]
 fn ensure_eyebrow_no_automatic_batching(
     mut commands: Commands,
     entities: Query<

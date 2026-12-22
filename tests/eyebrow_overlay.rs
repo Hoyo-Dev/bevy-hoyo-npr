@@ -28,6 +28,7 @@ use bevy::{
     },
     diagnostic::FrameCountPlugin,
     gizmos::GizmoPlugin,
+    gltf::GltfPlugin,
     image::ImagePlugin,
     light::LightPlugin,
     log::{
@@ -269,6 +270,7 @@ fn new_eyebrow_offscreen(config: OffscreenConfig) -> OffscreenApp {
         LightPlugin,
         GizmoPlugin,
         CorePipelinePlugin,
+        GltfPlugin::default(),
         PbrPlugin::default(),
     ));
     app.add_plugins((EyebrowOverlayPlugin, ScheduleRunnerPlugin::run_once()));
@@ -440,6 +442,7 @@ fn offscreen_eyebrow_overlay_shows_through_bangs_and_respects_occluders_and_cull
                     base_color: Color::srgb_u8(rgb[0], rgb[1], rgb[2]),
                     unlit: true,
                     double_sided,
+                    cull_mode: None,
                     ..StandardMaterial::default()
                 })
         };
