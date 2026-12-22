@@ -43,7 +43,7 @@
 | `crates/hoyo-npr-tools/` | 离线工具 crate | `src/main.rs`（clap CLI）、`src/lib.rs`（库 API）、`src/sdf.rs`（16 位 SDF 合成）、`src/texture.rs`（校验/打包/重映射）。既有 `info`、`inspect-png` 子命令保留 | FND-01 / TOOL-01 |
 | `tools/blender/` | 可选 Blender 脚本 | `bake_smooth_normals.py`、`README.md`、`headless_selftest.py`（Blender 5.2 headless 自测；本机无 Blender 时须标注“需另行验证”） | TOOL-02 |
 | `assets/fixtures/golden/` | 合成 Golden 夹具 | 目录结构、manifest 与生成约束见 [`asset_spec.md`](asset_spec.md) 第 8~10 节 | FND-04 / FND-05 |
-| `tests/wesl_compile.rs` | WESL 编译验证 | 使用 `wesl 0.6.0` + `naga 30.0.2` 做无 GPU 编译校验，见第 8.3 节 | FND-06 |
+| `tests/wesl_compile.rs` | WESL 编译验证 | 使用 `wesl 0.6.0` + `naga 30.0.2` 做无 GPU 编译校验，见第 7.2 节 | FND-06 |
 | `examples/` | 集成示例 | `dual_preset.rs`（M1）、`outline_lab.rs`（M2）、`face_lab.rs`（M3），文件名冻结 | MAT-08 / OUT-05 / FACE-05 |
 
 ### 2.2 公共 API 与插件入口
@@ -111,6 +111,8 @@ pub struct AnimeMaterialKey(u32);
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(AnimeMaterialKey)]
 pub struct AnimeCharacterMaterial {
+    #[uniform(0, AnimeMaterialUniform)]
+    pub uniform: AnimeMaterialUniform,
     #[texture(1)]
     #[sampler(2)]
     pub base_color: Handle<Image>,
@@ -126,7 +128,7 @@ pub struct AnimeCharacterMaterial {
     #[texture(9)]
     #[sampler(10)]
     pub ramp_lut: Handle<Image>,
-    #[texture(11, sample_type = "float")]
+    #[texture(11, dimension = "2d_array")]
     #[sampler(12)]
     pub matcap_array: Option<Handle<Image>>,
     pub preset: AnimePreset,
@@ -134,7 +136,7 @@ pub struct AnimeCharacterMaterial {
 }
 ```
 
-实际代码中 uniform 字段使用 `#[uniform(0, AnimeMaterialUniform)]` 承载由 `config` 打包的 GPU 参数；`preset`/`config` 不直接绑定为纹理。绑定组布局唯一冻结为：
+`AnimeMaterialUniform` 通过 `#[uniform(0, AnimeMaterialUniform)]` 绑定到 binding 0，由 `config` 与运行态参数打包（字段见下表）；`preset`/`config` 是非绑定 Rust 字段，不直接进入 bind group。`matcap_array` 必须声明 `dimension = "2d_array"`（`#[texture(11, dimension = "2d_array")]`，否则 Bevy 默认按 `texture_2d` 处理）；`sample_type` 如需显式指定以 Bevy 0.20 `AsBindGroup` 支持语法为准（通常为 `sample_type = "float"`）。绑定组布局唯一冻结为：
 
 | 槽 | 类型 | 纹理 binding | 采样器 binding | 必需性（由诊断强制，见资产规范） |
 | --- | --- | --- | --- | --- |
@@ -388,14 +390,14 @@ impl StencilSupport {
 
 - 使用 dev-dependencies 锁定的 `wesl 0.6.0`（启用 `naga-ext`）加载并编译 `.wesl` 源，产出 WGSL；再用 `naga 30.0.2`（启用 `wgsl-in`）的解析器与 `Validator`（`ValidationFlags::all()`、`Capabilities::all()`）校验，任何编译/验证错误使测试失败。
 - **无 GPU、无窗口**：测试只做 CPU 编译验证，属于默认 `.\scripts\check.ps1` 门禁，不得标记 `#[ignore]`。
-- 环境回退：在 Windows 下若 `CARGO_HOME` 或 `USERPROFILE` 缺失/不可用，测试夹具为其解析 WESL 依赖建立临时回退目录并设置进程环境变量（每测试进程只设置一次，避免竞态），保证 `wesl` 标准库/依赖查找成功。
+- 环境定位/回退：WESL 编译测试需要定位本地 Cargo registry 中的 Bevy 内置 WESL 源码（如 `bevy_pbr`）。测试夹具必须按 `CARGO_HOME` → `%USERPROFILE%\.cargo` → `$HOME/.cargo` 顺序定位 Cargo home，再在 `<cargo-home>/registry/src/<hash>/bevy_pbr-<version>` 中按 `Cargo.lock` 精确版本匹配（Bevy `0.20.1`）读取源码并传给 `wesl` 编译器；若 `CARGO_HOME`/`USERPROFILE`/`HOME` 未设置或指向无效目录，不得用空临时目录替代，应显式报错并给出缺失的 registry 路径提示。解析结果每测试进程只计算一次，避免竞态。
 - Shader-def 矩阵必须覆盖（每个组合均编译 + naga 校验）：
   - `anime_material.wesl`：`{PRESET_GENSHIN, PRESET_ZZZ}` × `{PREPASS_PIPELINE 开/关}` × `HAS_NORMAL_MAP` / `HAS_MATCAP_ARRAY` / `FACE_SDF_ENABLED` / `DEPTH_EDGE_LIGHT_ENABLED` / `HAIR_SHADOW_ENABLED` 五个布尔位的完整枚举（2 × 2 × 2^5 = 128 组，main 与 prepass 入口都验证）；同时验证非法组合（两预设位同时为真或都不为真）被 Rust 侧 key 构造器拒绝（不进入编译矩阵）。
   - `anime_outline.wesl`：`{PRESET_GENSHIN, PRESET_ZZZ}` × 蒙皮/Morph 的 Bevy 内置 shader-def 组合（非蒙皮、蒙皮、Morph、蒙皮+Morph）。
   - `eyebrow_overlay.wesl`、`hair_mask.wesl`、`hair_shadow_proxy.wesl`：默认组合各 1 次。
   - `logc_lut.wesl`：`LOG_LUT_3D` 开/关各 1 次。
 - 测试还需断言 `AnimeCharacterMaterial` 槽位/采样器 binding 数为 6/6（不新增第 7 张纹理），并与 `src/material/key.rs` 的 shader-def 名称表保持一致。
-- 运行时离屏渲染验证（FND-06 的 GPU 像素测试及其余 GPU 测试）通过 `scripts/check.ps1 -Gpu` 运行；本机无 GPU 或缺少 Web/Mobile/Metal 环境时须在汇报中标注“需另行验证”。
+- 运行时离屏渲染验证（FND-06 的 GPU 像素测试及其余 GPU 测试）通过 `scripts/check.ps1 -Gpu` 运行；FND-03 已验证本机默认 Vulkan（RTX 4090）与 DX12 离屏渲染；缺少 Web/Mobile/Metal 实机环境时须在汇报中标注“需另行验证”。
 
 ## 8. 工具链与夹具协作边界
 
@@ -403,7 +405,7 @@ impl StencilSupport {
 
 - CLI 名称固定为 `hoyo-npr-tools`，保留 `info` 与 `inspect-png <path>`；TOOL-01 新增冻结子命令：
   - `hoyo-npr-tools sdf-build --inputs <dir> --count <n> --out <png> [--blur <sigma>]`：读取按角度顺序命名的单侧阴影遮罩（默认 9 张，输入文件命名 `angle_<deg>.png` 或 `angle_<index>.png`，具体输入布局由 TOOL-01 文档冻结），输出 16 位单通道灰度 PNG（面部 SDF 阈值图）。
-  - `hoyo-npr-tools texture-check --manifest <path> [--asset-root <dir>]`：按 [`asset_spec.md`](asset_spec.md) 第 5~8 节校验贴图与 `.meta`/manifest；合法退出码 `0`，任一错误诊断退出码非 `0`，stdout 输出 JSON 诊断列表。
+  - `hoyo-npr-tools texture-check --manifest <path> [--asset-root <dir>]`：按 [`asset_spec.md`](asset_spec.md) 第 4~5 节与第 9 节校验贴图、`.meta` 与 manifest；合法退出码 `0`，任一错误诊断退出码非 `0`，stdout 输出 JSON 诊断列表。
   - `hoyo-npr-tools texture-pack --spec <json> --out <png>`：按指定通道打包与 `ChannelSwizzle` 重映射生成线性贴图。
 - 文件所有权：`src/main.rs`（clap 参数与输出）、`src/lib.rs`（可复用库 API）、`src/sdf.rs`、`src/texture.rs`；不依赖 Python/Blender，不改根 `Cargo.toml`/`Cargo.lock`。
 - 输入/输出贴图规范以 [`asset_spec.md`](asset_spec.md) 为唯一依据；与运行时 `MAT-07` 诊断必须使用同一套硬约束表。
@@ -423,7 +425,7 @@ impl StencilSupport {
 
 | Issue | 必须使用的本 ADR 契约 |
 | --- | --- |
-| FND-03 `#8` | 离屏渲染夹具默认相机约定（`Msaa::Off`、`Tonemapping::Linear`）、`AnimeCameraPreset`、`scripts/check.ps1 -Gpu` |
+| FND-03 `#8` | 离屏渲染夹具默认相机约定（`Msaa::Off`、`Tonemapping::Linear`）、`AnimeCameraPreset`、`scripts/check.ps1 -Gpu`；已合入 `origin/main`（`d7c41db`），本机默认 Vulkan（RTX 4090）与 DX12 离屏渲染验证已通过 |
 | FND-04 `#9` | `assets/fixtures/golden/`、[`asset_spec.md`](asset_spec.md) 第 8~10 节 |
 | FND-05 `#10` | `_SMOOTH_NORMAL` 编码、`rigged_morph.gltf`、manifest mesh 条目 |
 | FND-06 `#11` | `AnimeMaterialKey`、`AnimeCharacterMaterial` 6 槽绑定、WESL 路径、`tests/wesl_compile.rs` 矩阵 |
@@ -457,9 +459,9 @@ impl StencilSupport {
 ## 10. 验证状态与未决风险
 
 - 本 ADR 与 [`asset_spec.md`](asset_spec.md) 为文档交付（FND-02），不改 Rust 源码、`Cargo.toml`/`Cargo.lock`、`scripts/` 或 `.github/`，不运行重量级编译门禁。
-- 需另行验证的环境与后续门禁：
-  - 带 GPU 的离屏渲染像素测试（`.\scripts\check.ps1 -Gpu`）及 Windows 本机支持的 Depth-Stencil 格式实测，由 FND-03/FND-07 及后续 GPU Issue 验证；
-  - Blender 5.2 headless 烘焙脚本自测，由 TOOL-02 在具备 Blender 5.2 的环境另行验证；
-  - Web（`wasm32-unknown-unknown`/WebGPU）、Mobile（Android/iOS）与 Metal 实机行为，由 PERF-02/DOC-01 在对应环境另行验证；
-  - 本机无 GPU/Blender 时不得在收尾评论中虚报通过。
+- 验证状态（截至 FND-02 评审修订）：
+  - **已实测**：FND-03（`#8`，`d7c41db`，已合入 `origin/main`）完成无窗口离屏渲染夹具与冒烟测试；本机默认 Vulkan（RTX 4090）与 DX12 后端离屏渲染验证已通过。FND-07 及后续 GPU Issue 仍须按 `.\scripts\check.ps1 -Gpu` 完成其各自的 Depth-Stencil / 多阶段渲染验证；
+  - **需另行验证**：Blender 5.2 headless 烘焙脚本自测，由 TOOL-02 在具备 Blender 5.2 的环境验证；
+  - **需另行验证**：Web（`wasm32-unknown-unknown`/WebGPU）、Mobile（Android/iOS）与 Metal 实机行为，由 PERF-02/DOC-01 在对应环境验证；
+  - 本机无 Blender 5.2 或 Web/Mobile/Metal 环境时不得在收尾评论中虚报通过；GPU 相关验证状态以 FND-03/FND-07 及后续 Issue 的实测记录为准。
 - 所有后续实现 Issue 若发现 Bevy 0.20.1 API 细节与文档中的描述有出入（如具体系统标签名、`AsBindGroup` 属性语法），**不得静默偏离契约**：保持本文冻结的类型名、布局、顺序与语义不变，并在对应 Issue 中记录实现适配；若必须改变契约，先修订 ADR 并经负责人评审。

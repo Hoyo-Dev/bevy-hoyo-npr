@@ -603,7 +603,7 @@ assets/fixtures/golden/
 
 - `id` 固定 8 个：`genshin_body`、`genshin_face`、`genshin_hair`、`genshin_metal`、`zzz_body`、`zzz_face`、`zzz_hair`、`zzz_metal`；`source_material` 对应 glTF material 名（`body`/`face`/`hair`/`metal`）；`preset` 为 `"GenshinClassic"` 或 `"ZzzHybridPbr"`。
 - `slots` 的 6 个键固定为 `base_color`、`normal`、`packed_map_a`、`packed_map_b`、`ramp_lut`、`matcap_array`，值为对应 `textures[].id` / `matcap_arrays[].id` 或 `null`；不得引用不存在的 id，且非空引用必须满足第 2 节必需性（缺失触发 `MissingSlot`）。
-- `config` 的键/枚举字符串与 `AnimeMaterialConfig` 序列化完全一致（第 3.4 节与第 7.1 节）；`packed_map_b_role`、`material_kind` 必须显式写出（不得为 `Auto`；`zzz_body` 等使用 `Mix0`，`genshin_body` 使用 `Unused` + `packed_map_b: null`，`zzz_face`/`genshin_face` 使用 `FaceSdf`，`genshin_hair` 使用 `HairSpec`，`genshin_metal` 使用 `MetalMap`，`zzz_hair`/`zzz_metal` 使用 `Mix0`；`zzz_*` 的 `matcap_array` 为 `"zzz_matcap"`，`zzz_face` 可为 `null`，`genshin_*` 为 `null`）。
+- `config` 的键/枚举字符串与 `AnimeMaterialConfig` 序列化完全一致（[`architecture.md`](architecture.md) 第 3.4 节与本文第 7.1 节）；`packed_map_b_role`、`material_kind` 必须显式写出（不得为 `Auto`；`zzz_body` 等使用 `Mix0`，`genshin_body` 使用 `Unused` + `packed_map_b: null`，`zzz_face`/`genshin_face` 使用 `FaceSdf`，`genshin_hair` 使用 `HairSpec`，`genshin_metal` 使用 `MetalMap`，`zzz_hair`/`zzz_metal` 使用 `Mix0`；`zzz_*` 的 `matcap_array` 为 `"zzz_matcap"`，`zzz_face` 可为 `null`，`genshin_*` 为 `null`）。
 - 槽位素材分配：`zzz_*` 的 `packed_map_a = "zzz_mix1"`、`ramp_lut = "zzz_ramp_5x5"`；`genshin_*` 的 `packed_map_a = "genshin_ilm"`、`ramp_lut = "genshin_ramp_10row"`；`normal` 均绑定 `"normal"`；`base_color` 均绑定 `"base_color"`。
 
 ### 9.3 程序化生成约束（FND-04 / FND-05）
