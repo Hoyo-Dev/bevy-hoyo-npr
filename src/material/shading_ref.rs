@@ -189,7 +189,7 @@ pub fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
 
 /// HDR linear input to ARRI LogC normalized value in `[0, 1]`.
 pub fn linear_to_logc(x: f32) -> f32 {
-    (0.386036 + 0.0734998 * (5.5555558 * x + 0.047996).log2()).clamp(0.0, 1.0)
+    (0.386036 + 0.0734998 * (5.555_556 * x + 0.047996).log2()).clamp(0.0, 1.0)
 }
 
 /// Genshin Ramp U coordinate per `docs/asset_spec.md` §3.2.
