@@ -23,37 +23,15 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use crate::material::AnimeCharacterMaterial;
+use crate::{
+    components::{AnimeHeadBoneTag, HeadDirectionTracker},
+    material::AnimeCharacterMaterial,
+};
 
 /// Default character forward axis (`+Z`, matching glTF/head-bone local axes).
 pub const DEFAULT_FACE_FORWARD: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
 /// Default character right axis (`+X`).
 pub const DEFAULT_FACE_RIGHT: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
-
-/// Marks the head bone entity that [`AnimeRigSyncPlugin`] resolves.
-#[derive(Component, Reflect, Default, Clone, Debug, PartialEq)]
-#[reflect(Component)]
-pub struct AnimeHeadBoneTag;
-
-/// Points at the head bone entity whose `GlobalTransform` drives head direction.
-///
-/// Attached to the character root / skeleton entity. `Default` uses the
-/// placeholder entity, which safely falls back to the default forward/right
-/// axes until resolved.
-#[derive(Component, Reflect, Clone, Debug, PartialEq)]
-#[reflect(Component)]
-pub struct HeadDirectionTracker {
-    /// Head bone entity carrying `GlobalTransform`.
-    pub head_bone: Entity,
-}
-
-impl Default for HeadDirectionTracker {
-    fn default() -> Self {
-        Self {
-            head_bone: Entity::PLACEHOLDER,
-        }
-    }
-}
 
 /// Facial lighting uniform frozen by `docs/architecture.md` §3.3.
 ///
