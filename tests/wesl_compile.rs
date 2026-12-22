@@ -15,8 +15,9 @@ use std::{
 };
 
 use bevy_hoyo_npr::{
-    AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset,
-    PackedMapBRole, SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
+    ANIME_OUTLINE_SHADER_PATH, ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF, AnimeCharacterMaterial,
+    AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset, PackedMapBRole,
+    SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
 };
 use wesl::{
     CompileOptions, Resolver,
@@ -26,6 +27,9 @@ use wesl::{
 
 /// Root module path for the embedded shader (`embedded://bevy_hoyo_npr/shaders/anime_material.wesl`).
 const ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::anime_material";
+
+/// Root module path for the embedded outline shader (`embedded://bevy_hoyo_npr/shaders/anime_outline.wesl`).
+const OUTLINE_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::anime_outline";
 
 /// Shared WESL library modules under `src/shaders/common/` (MAT-03).
 const COMMON_MODULES: [&str; 4] = [
@@ -417,6 +421,159 @@ fn anime_material_wesl_compiles_and_validates_full_shader_def_matrix() {
     }
     assert_eq!(compiled_combinations, 128);
     println!("[wesl_compile] validated {compiled_combinations} shader-def combinations");
+}
+
+#[test]
+fn anime_outline_wesl_compiles_and_validates_preset_skin_morph_matrix() {
+    let env = environment().unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        ANIME_OUTLINE_SHADER_PATH,
+        "embedded://bevy_hoyo_npr/shaders/anime_outline.wesl"
+    );
+    assert_eq!(ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF, "HAS_SMOOTH_NORMAL");
+
+    let shader_source = include_str!("../src/shaders/anime_outline.wesl");
+    assert!(shader_source.contains("PRESET_GENSHIN"));
+    assert!(shader_source.contains("PRESET_ZZZ"));
+    assert!(shader_source.contains("SKINNED"));
+    assert!(shader_source.contains("MORPH_TARGETS"));
+    assert!(shader_source.contains("_SMOOTH_NORMAL") || shader_source.contains("smooth_normal"));
+    assert!(shader_source.contains("outline_decode_oct"));
+
+    // Static MeshPipeline attribute shader-defs (all present on the golden
+    // fixture), plus the optional `_SMOOTH_NORMAL` attribute def.
+    let base_defs = [
+        "MESH_PIPELINE",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_UVS",
+        "VERTEX_UVS_A",
+        "VERTEX_TANGENTS",
+        "VERTEX_COLORS",
+        ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF,
+    ];
+
+    let skin_morph_variants: [&[&str]; 4] = [
+        &[],
+        &["SKINNED"],
+        &["MORPH_TARGETS"],
+        &["SKINNED", "MORPH_TARGETS"],
+    ];
+
+    let mut compiled_combinations = 0usize;
+    for preset_def in ["PRESET_GENSHIN", "PRESET_ZZZ"] {
+        for extra_defs in skin_morph_variants {
+            let mut defs = base_defs.to_vec();
+            defs.push(preset_def);
+            defs.extend_from_slice(extra_defs);
+            let _ = compile_module_and_validate(
+                env,
+                OUTLINE_ROOT_MODULE,
+                &defs,
+                "fn fragment",
+                CompileOptions {
+                    imports: true,
+                    condcomp: true,
+                    visibility: false,
+                    ..Default::default()
+                },
+            );
+            let _ = compile_module_and_validate(
+                env,
+                OUTLINE_ROOT_MODULE,
+                &defs,
+                "fn vertex",
+                CompileOptions {
+                    imports: true,
+                    condcomp: true,
+                    visibility: false,
+                    ..Default::default()
+                },
+            );
+            compiled_combinations += 1;
+        }
+    }
+    assert_eq!(compiled_combinations, 8);
+
+    // Fallback paths: missing `_SMOOTH_NORMAL` (NORMAL-only) and missing
+    // vertex normals/tangents still compile and validate.
+    let mut no_smooth_defs = base_defs
+        .iter()
+        .copied()
+        .filter(|name| *name != ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF)
+        .collect::<Vec<_>>();
+    no_smooth_defs.push("PRESET_GENSHIN");
+    let _ = compile_module_and_validate(
+        env,
+        OUTLINE_ROOT_MODULE,
+        &no_smooth_defs,
+        "fn vertex",
+        CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        },
+    );
+
+    let mut minimal_defs = vec![
+        "MESH_PIPELINE",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+        "VERTEX_POSITIONS",
+        "PRESET_ZZZ",
+    ];
+    let _ = compile_module_and_validate(
+        env,
+        OUTLINE_ROOT_MODULE,
+        &minimal_defs,
+        "fn vertex",
+        CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        },
+    );
+    minimal_defs.push("VERTEX_NORMALS");
+    minimal_defs.push(ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF);
+    let _ = compile_module_and_validate(
+        env,
+        OUTLINE_ROOT_MODULE,
+        &minimal_defs,
+        "fn vertex",
+        CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        },
+    );
+
+    // Uniform-buffer skinning/morph path (WebGL/low storage-buffer limit).
+    let mut uniform_defs = base_defs.to_vec();
+    uniform_defs.extend([
+        "PRESET_GENSHIN",
+        "SKINNED",
+        "MORPH_TARGETS",
+        "SKINS_USE_UNIFORM_BUFFERS",
+    ]);
+    let _ = compile_module_and_validate(
+        env,
+        OUTLINE_ROOT_MODULE,
+        &uniform_defs,
+        "fn vertex",
+        CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        },
+    );
+
+    println!(
+        "[wesl_compile] validated anime_outline.wesl preset/skin/morph matrix ({compiled_combinations} combos + fallbacks)"
+    );
 }
 
 #[test]
