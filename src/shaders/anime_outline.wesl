@@ -1,30 +1,81 @@
-// Formal AnimeOutlinePhase WESL shader skeleton (OUT-03).
+// AnimeOutlinePhase WESL shader (OUT-03 skeleton + OUT-04 production look).
 //
 // Reuses Bevy's built-in mesh/skinning/morph WESL modules and bind group
-// layout through `MeshPipeline` specialization. The vertex stage:
+// layout through `MeshPipeline` specialization, plus the main
+// `AnimeCharacterMaterial` bind group (group 3) for `base_color` /
+// `packed_map_a` sampling. A small per-settings uniform at group 4 carries
+// `AnimeOutlineSettings` (width, depth clamp, vertex weight channel, z bias).
+//
+// Vertex stage:
 // - reconstructs the built-in `forward_io::Vertex` input and runs
 //   `decompress_vertex`;
 // - applies the `MeshPipeline` morph target and skinning deformation;
 // - prefers the octahedral `_SMOOTH_NORMAL` custom attribute (tangent-space
 //   decode + transformed TBN) when `HAS_SMOOTH_NORMAL` is defined and safe-
 //   falls back to `NORMAL` otherwise;
-// - expands the vertex along the smooth/normal direction for an inverted-hull
-//   debug shell.
+// - expands the vertex in view space with a width that projects to a constant
+//   screen-pixel thickness derived from the view projection Y scale (vertical
+//   FOV) and viewport height, with view-space depth clamped to
+//   `[depth_min, depth_max]`;
+// - zeroes the width when the resolved vertex color weight channel is 0 and
+//   discards such outline fragments in the fragment stage;
+// - applies the clip-space Z bias in Bevy's reverse-Z convention (`-z_bias *
+//   w` in clip Z pushes the shell away from the camera) to avoid self-
+//   penetration against the main surface.
 //
-// The fragment stage outputs a high-contrast debug color per preset
-// (`PRESET_GENSHIN`: magenta, `PRESET_ZZZ`: cyan). FOV-constant expansion and
-// the production outline color formulas are implemented by OUT-04.
+// Fragment stage:
+// - `PRESET_GENSHIN`: `LightMap.a` (after `swizzle_packed_map_a`) selects one
+//   of five fixed outline colors via `clamp(floor(A * 5), 4)`.
+// - `PRESET_ZZZ`: dynamic HSV darkening from `base_color`, `Metallic`
+//   (`packed_map_a.g` after swizzle) and half-Lambert `NoL`.
 
 import bevy_pbr::render::mesh_bindings::mesh;
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::skinning;
 import bevy_pbr::render::morph;
-import bevy_pbr::render::forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex};
-import bevy_pbr::render::view_transformations::position_world_to_clip;
+import bevy_pbr::render::forward_io::{Vertex, UncompressedVertex, decompress_vertex};
+import bevy_pbr::render::mesh_view_bindings::{view, lights};
 
-// Simple world-space expansion for the OUT-03 skeleton. OUT-04 replaces this
-// with FOV-constant screen-space expansion and per-mesh settings.
-const OUTLINE_EXPANSION: f32 = 0.08;
+import super::common::math::{
+    apply_swizzle, half_lambert, hsv_to_rgb, rgb_to_hsv, safe_normalize, saturate,
+};
+import super::common::ramp::genshin_zone;
+
+const ZZZ_OUTLINE_VALUE_SCALE: f32 = 0.55;
+const ZZZ_OUTLINE_METALLIC_VALUE_REDUCTION: f32 = 0.15;
+const ZZZ_OUTLINE_METALLIC_SATURATION_GAIN: f32 = 0.25;
+const ZZZ_OUTLINE_BACKLIGHT_FACTOR: f32 = 0.7;
+const ZZZ_OUTLINE_LIT_FACTOR: f32 = 0.3;
+
+// Mirrors the `AnimeMaterialUniform` layout from `anime_material.wesl` so the
+// same material bind group layout can be reused (group = MATERIAL_BIND_GROUP).
+struct AnimeMaterialUniform {
+    material_kind: u32,
+    flags: u32,
+    specular_color: vec4<f32>,
+    matcap_tint: vec4<f32>,
+    swizzle_packed_map_a: vec4<u32>,
+    swizzle_packed_map_b: vec4<u32>,
+    packed_map_b_role: u32,
+    ramp_shadow_range: f32,
+    reserved: vec3<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> material: AnimeMaterialUniform;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_color_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var base_color_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var packed_map_a_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var packed_map_a_sampler: sampler;
+
+// Per-mesh outline settings uniform at group 4, binding 0.
+// `params = (width, depth_min, depth_max, z_bias)`.
+// `options.x = resolved vertex-color weight channel (0 = alpha, 1 = red)`.
+struct AnimeOutlineUniform {
+    params: vec4<f32>,
+    options: vec4<u32>,
+}
+
+@group(4) @binding(0) var<uniform> outline: AnimeOutlineUniform;
 
 // Mirrors `bevy_pbr::render::forward_io::Vertex` and appends the optional
 // `_SMOOTH_NORMAL` attribute at location 8. The attribute is only present in
@@ -61,6 +112,14 @@ struct OutlineVertex {
     @location(8) smooth_normal: vec4<f32>,
     @if(MORPH_TARGETS)
     @builtin(vertex_index) vertex_index: u32,
+}
+
+struct OutlineOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) outline_weight: f32,
 }
 
 fn outline_to_mesh_vertex(vertex_in: OutlineVertex) -> Vertex {
@@ -177,9 +236,52 @@ fn outline_smooth_normal_local(
     }
 }
 
+fn outline_light_direction() -> vec3<f32> {
+    var direction = vec3<f32>(0.0, 0.0, 1.0);
+    if (lights.n_directional_lights > 0u) {
+        let candidate = safe_normalize(lights.directional_lights[0].direction_to_light);
+        if (dot(candidate, candidate) > 0.5) {
+            direction = candidate;
+        }
+    }
+    return direction;
+}
+
+// Fixed Genshin five-zone outline palette. Mirrors
+// `GENSHIN_OUTLINE_PALETTE` in `src/material/shading_ref.rs`.
+fn genshin_outline_color(lightmap_a: f32) -> vec3<f32> {
+    let zone = i32(genshin_zone(lightmap_a));
+    if zone == 0 {
+        return vec3<f32>(0.16, 0.04, 0.04);
+    }
+    if zone == 1 {
+        return vec3<f32>(0.14, 0.08, 0.03);
+    }
+    if zone == 2 {
+        return vec3<f32>(0.09, 0.06, 0.10);
+    }
+    if zone == 3 {
+        return vec3<f32>(0.04, 0.08, 0.12);
+    }
+    return vec3<f32>(0.04, 0.06, 0.16);
+}
+
+// ZZZ dynamic HSV darkening. Mirrors `zzz_outline_color` in
+// `src/material/shading_ref.rs`.
+fn zzz_outline_color(base_color: vec3<f32>, metallic: f32, n_dot_l: f32) -> vec3<f32> {
+    let hsv = rgb_to_hsv(base_color);
+    let m = saturate(metallic);
+    let lit = half_lambert(n_dot_l);
+    let saturation = saturate(hsv.y * (1.0 + ZZZ_OUTLINE_METALLIC_SATURATION_GAIN * m));
+    let value_scale = ZZZ_OUTLINE_VALUE_SCALE - ZZZ_OUTLINE_METALLIC_VALUE_REDUCTION * m;
+    let lighting = ZZZ_OUTLINE_BACKLIGHT_FACTOR + ZZZ_OUTLINE_LIT_FACTOR * lit;
+    let value = saturate(hsv.z * value_scale * lighting);
+    return hsv_to_rgb(vec3<f32>(hsv.x, saturation, value));
+}
+
 @vertex
-fn vertex(vertex_in: OutlineVertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(vertex_in: OutlineVertex) -> OutlineOutput {
+    var out: OutlineOutput;
     let mesh_vertex = outline_to_mesh_vertex(vertex_in);
     let uncompressed = decompress_vertex(mesh_vertex, vertex_in.instance_index);
     var vertex_data = uncompressed;
@@ -222,28 +324,78 @@ fn vertex(vertex_in: OutlineVertex) -> VertexOutput {
         world_from_local,
         vec4<f32>(vertex_data.position, 1.0),
     );
-    world_position = vec4<f32>(
-        world_position.xyz + outline_safe_normalize(world_normal) * OUTLINE_EXPANSION,
-        1.0,
-    );
 
+    // Vertex color outline weight (resolved channel: 0 = alpha, 1 = red).
+    var outline_weight = 1.0;
+    @if(VERTEX_COLORS) {
+        if (outline.options.x == 1u) {
+            outline_weight = clamp(vertex_data.color.r, 0.0, 1.0);
+        } else {
+            outline_weight = clamp(vertex_data.color.a, 0.0, 1.0);
+        }
+    }
+
+    // Constant screen-pixel expansion derived from the projection Y scale
+    // (vertical FOV) and viewport height, with view-space depth clamped.
+    let view_position = (view.view_from_world * vec4<f32>(world_position.xyz, 1.0)).xyz;
+    let view_normal = outline_safe_normalize(
+        (view.view_from_world * vec4<f32>(world_normal, 0.0)).xyz,
+    );
+    let depth_lo = min(outline.params.y, outline.params.z);
+    let depth_hi = max(outline.params.y, outline.params.z);
+    let clamped_depth = clamp(-view_position.z, max(depth_lo, 1e-4), max(depth_hi, max(depth_lo, 1e-4)));
+    let projection_y_scale = max(abs(view.clip_from_view[1][1]), 1e-6);
+    let viewport_height = max(view.viewport.w, 1.0);
+    let is_orthographic = abs(view.clip_from_view[3][3] - 1.0) < 1e-4;
+    var pixel_world_size = 2.0 * clamped_depth / (viewport_height * projection_y_scale);
+    if (is_orthographic) {
+        pixel_world_size = 2.0 / (viewport_height * projection_y_scale);
+    }
+    var width_world = outline.params.x * outline_weight * pixel_world_size;
+    if (outline.params.x <= 0.0 || outline_weight <= 0.0) {
+        width_world = 0.0;
+    }
+    let expanded_view = vec4<f32>(view_position + view_normal * width_world, 1.0);
+    var clip_position = view.clip_from_view * expanded_view;
+    // Bevy 0.20 uses reverse-Z (near = 1, far = 0): subtracting from clip Z
+    // decreases NDC Z and pushes the outline shell away from the camera.
+    clip_position.z = clip_position.z - outline.params.w * clip_position.w;
+
+    var uv = vec2<f32>(0.5, 0.5);
+    @if(VERTEX_UVS_A) {
+        uv = vertex_data.uv;
+    }
+
+    out.position = clip_position;
     out.world_position = world_position;
     out.world_normal = world_normal;
-    out.position = position_world_to_clip(world_position.xyz);
-
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    out.instance_index = vertex_in.instance_index;
-
+    out.uv = uv;
+    out.outline_weight = outline_weight;
     return out;
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let _outline_frag_coord = in.position;
-    @if(PRESET_GENSHIN)
-    return vec4<f32>(1.0, 0.0, 1.0, 1.0);
-    @if(PRESET_ZZZ)
-    return vec4<f32>(0.0, 1.0, 1.0, 1.0);
-    @if(!PRESET_GENSHIN && !PRESET_ZZZ)
-    return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+fn fragment(in: OutlineOutput) -> @location(0) vec4<f32> {
+    let uv = in.uv;
+    let base_color = textureSample(base_color_texture, base_color_sampler, uv).rgb;
+    let packed_map_a = apply_swizzle(
+        textureSample(packed_map_a_texture, packed_map_a_sampler, uv),
+        material.swizzle_packed_map_a,
+    );
+    if (in.outline_weight <= 0.0) {
+        discard;
+    }
+
+    @if(PRESET_GENSHIN) {
+        return vec4<f32>(genshin_outline_color(packed_map_a.a), 1.0);
+    }
+    @if(PRESET_ZZZ) {
+        let normal = safe_normalize(in.world_normal);
+        let light_dir = outline_light_direction();
+        let n_dot_l = dot(normal, light_dir);
+        return vec4<f32>(zzz_outline_color(base_color, packed_map_a.g, n_dot_l), 1.0);
+    }
+    @if(!PRESET_GENSHIN && !PRESET_ZZZ) {
+        return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+    }
 }

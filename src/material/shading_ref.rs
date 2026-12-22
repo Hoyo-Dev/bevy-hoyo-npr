@@ -206,6 +206,156 @@ pub fn linear_to_logc(x: f32) -> f32 {
     (0.386036 + 0.0734998 * (5.555_556 * x + 0.047996).log2()).clamp(0.0, 1.0)
 }
 
+/// Fixed linear outline palette for the five Genshin `LightMap.a` zones.
+///
+/// Mirrors `genshin_outline_color` in `src/shaders/anime_outline.wesl`.
+pub const GENSHIN_OUTLINE_PALETTE: [[f32; 3]; 5] = [
+    [0.16, 0.04, 0.04],
+    [0.14, 0.08, 0.03],
+    [0.09, 0.06, 0.10],
+    [0.04, 0.08, 0.12],
+    [0.04, 0.06, 0.16],
+];
+
+/// ZZZ outline darkening base value multiplier (non-metallic, backlit).
+pub const ZZZ_OUTLINE_VALUE_SCALE: f32 = 0.55;
+/// Extra value reduction applied at `Metallic = 1`.
+pub const ZZZ_OUTLINE_METALLIC_VALUE_REDUCTION: f32 = 0.15;
+/// Saturation gain applied at `Metallic = 1`.
+pub const ZZZ_OUTLINE_METALLIC_SATURATION_GAIN: f32 = 0.25;
+/// Backlit (`NoL = -1`) outline lighting factor.
+pub const ZZZ_OUTLINE_BACKLIGHT_FACTOR: f32 = 0.7;
+/// Additional outline lighting factor at full lighting (`NoL = +1`).
+pub const ZZZ_OUTLINE_LIT_FACTOR: f32 = 0.3;
+
+/// Resolve `Auto` outline weight channel from the material preset.
+///
+/// `GenshinClassic` uses vertex color alpha, `ZzzHybridPbr` uses vertex color
+/// red; explicit channels always win.
+pub fn resolve_outline_weight_channel(
+    preset: crate::AnimePreset,
+    requested: crate::AnimeOutlineWeightChannel,
+) -> crate::AnimeOutlineWeightChannel {
+    use crate::{AnimeOutlineWeightChannel, AnimePreset};
+    match requested {
+        AnimeOutlineWeightChannel::Auto => match preset {
+            AnimePreset::GenshinClassic => AnimeOutlineWeightChannel::VertexColorAlpha,
+            AnimePreset::ZzzHybridPbr => AnimeOutlineWeightChannel::VertexColorRed,
+        },
+        explicit => explicit,
+    }
+}
+
+/// Encode a resolved outline weight channel for the shader uniform
+/// (`0 = Alpha`, `1 = Red`).
+pub fn outline_weight_channel_code(channel: crate::AnimeOutlineWeightChannel) -> u32 {
+    use crate::AnimeOutlineWeightChannel;
+    match channel {
+        AnimeOutlineWeightChannel::VertexColorRed => 1,
+        AnimeOutlineWeightChannel::VertexColorAlpha | AnimeOutlineWeightChannel::Auto => 0,
+    }
+}
+
+/// Outline weight sampled from a vertex color with the resolved channel.
+///
+/// The selected channel is clamped to `[0, 1]`; a weight of `0.0` collapses
+/// the outline width to zero (no outline).
+pub fn outline_weight_from_vertex_color(
+    preset: crate::AnimePreset,
+    requested: crate::AnimeOutlineWeightChannel,
+    vertex_color: [f32; 4],
+) -> f32 {
+    use crate::AnimeOutlineWeightChannel;
+    let channel = resolve_outline_weight_channel(preset, requested);
+    let raw = match channel {
+        AnimeOutlineWeightChannel::VertexColorRed => vertex_color[0],
+        AnimeOutlineWeightChannel::VertexColorAlpha | AnimeOutlineWeightChannel::Auto => {
+            vertex_color[3]
+        }
+    };
+    raw.clamp(0.0, 1.0)
+}
+
+/// Perspective projection Y scale `1 / tan(fov_y / 2)` (the `[1][1]` entry
+/// of `clip_from_view`).
+pub fn outline_projection_y_scale(vertical_fov_radians: f32) -> f32 {
+    let half_fov = (vertical_fov_radians * 0.5).max(1e-6);
+    1.0 / half_fov.tan()
+}
+
+/// Recover the vertical FOV (radians) from the projection `[1][1]` scale.
+pub fn outline_vertical_fov_from_projection_y_scale(projection_y_scale: f32) -> f32 {
+    2.0 * (1.0 / projection_y_scale.abs().max(1e-6)).atan()
+}
+
+/// Clamp view-space depth (`-view_z`, positive in front of the camera) to
+/// `[depth_min, depth_max]`.
+pub fn outline_clamped_depth(view_z: f32, depth_min: f32, depth_max: f32) -> f32 {
+    let lo = depth_min.min(depth_max).max(1e-4);
+    let hi = depth_min.max(depth_max).max(lo);
+    (-view_z).clamp(lo, hi)
+}
+
+/// World-space size of one screen pixel at `clamped_depth`.
+///
+/// `2 * clamped_depth / (viewport_height * projection_y_scale)`.
+pub fn outline_pixel_world_size(
+    clamped_depth: f32,
+    viewport_height: f32,
+    projection_y_scale: f32,
+) -> f32 {
+    let height = viewport_height.max(1.0);
+    let scale = projection_y_scale.abs().max(1e-6);
+    2.0 * clamped_depth / (height * scale)
+}
+
+/// View-space outline expansion width for a desired screen-pixel width.
+///
+/// Applies the depth clamp, projection scale (derived from the vertical FOV),
+/// viewport height and vertex-color weight. Returns `0.0` when the pixel width
+/// or vertex weight is non-positive.
+#[allow(clippy::too_many_arguments)]
+pub fn outline_view_space_width(
+    width_pixels: f32,
+    view_z: f32,
+    depth_min: f32,
+    depth_max: f32,
+    viewport_height: f32,
+    projection_y_scale: f32,
+    vertex_weight: f32,
+) -> f32 {
+    if width_pixels <= 0.0 || vertex_weight <= 0.0 {
+        return 0.0;
+    }
+    let clamped_depth = outline_clamped_depth(view_z, depth_min, depth_max);
+    width_pixels
+        * vertex_weight.clamp(0.0, 1.0)
+        * outline_pixel_world_size(clamped_depth, viewport_height, projection_y_scale)
+}
+
+/// Genshin outline color from the swizzled `LightMap` (`packed_map_a`) texel:
+/// `zone = clamp(floor(A * 5), 0, 4)` selects the fixed palette entry.
+pub fn genshin_outline_color(swizzled_packed_map_a: [f32; 4]) -> [f32; 3] {
+    let zone = genshin_zone(swizzled_packed_map_a[3]) as usize;
+    GENSHIN_OUTLINE_PALETTE[zone.min(4)]
+}
+
+/// ZZZ dynamic HSV outline darkening.
+///
+/// `Metallic` boosts saturation and reduces value; half-Lambert `NoL` produces
+/// the lit vs backlit value difference. Mirrors `zzz_outline_color` in
+/// `src/shaders/anime_outline.wesl`.
+pub fn zzz_outline_color(base_color: [f32; 3], metallic: f32, n_dot_l: f32) -> [f32; 3] {
+    let hsv = rgb_to_hsv(base_color);
+    let metallic = saturate(metallic);
+    let lit = half_lambert(n_dot_l);
+    let saturation = saturate(hsv[1] * (1.0 + ZZZ_OUTLINE_METALLIC_SATURATION_GAIN * metallic));
+    let value_scale = ZZZ_OUTLINE_VALUE_SCALE - ZZZ_OUTLINE_METALLIC_VALUE_REDUCTION * metallic;
+    let lighting = ZZZ_OUTLINE_BACKLIGHT_FACTOR + ZZZ_OUTLINE_LIT_FACTOR * lit;
+    let value = saturate(hsv[2] * value_scale * lighting);
+    hsv_to_rgb([hsv[0], saturation, value])
+}
+
 /// Genshin Ramp U coordinate per `docs/asset_spec.md` §3.2.
 ///
 /// `clamp(HalfLambert * (1 / shadow_range - 0.003), 0, 0.997)`.
@@ -1816,5 +1966,275 @@ mod tests {
             ..zzz_input()
         });
         assert!(degenerate.color.iter().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn outline_fov_depth_clamp_and_weight_width_formula() {
+        use std::f32::consts::PI;
+
+        // Recover vertical FOV from projection Y scale and round-trip.
+        let fov = 60.0_f32 * PI / 180.0;
+        let scale = outline_projection_y_scale(fov);
+        approx(scale, 1.0 / (fov * 0.5).tan(), 1e-6, "proj y scale");
+        approx(scale, 3.0_f32.sqrt(), 1e-5, "60 degree fov scale");
+        approx(
+            outline_vertical_fov_from_projection_y_scale(scale),
+            fov,
+            1e-6,
+            "fov round trip",
+        );
+        approx(
+            outline_vertical_fov_from_projection_y_scale(1.0),
+            PI * 0.5,
+            1e-6,
+            "90 degree fov",
+        );
+
+        // View depth clamp uses positive -view_z and clamps near/far.
+        approx(
+            outline_clamped_depth(-5.0, 0.25, 40.0),
+            5.0,
+            1e-6,
+            "mid depth",
+        );
+        approx(
+            outline_clamped_depth(-0.05, 0.25, 40.0),
+            0.25,
+            1e-6,
+            "near clamp",
+        );
+        approx(
+            outline_clamped_depth(-100.0, 0.25, 40.0),
+            40.0,
+            1e-6,
+            "far clamp",
+        );
+        // Reversed depth bounds still behave safely.
+        approx(
+            outline_clamped_depth(-5.0, 40.0, 0.25),
+            5.0,
+            1e-6,
+            "unsorted depth bounds",
+        );
+
+        // A desired 2 px outline at depth 5 projects back to 2 px.
+        let viewport_height = 512.0;
+        let width_px = 2.0;
+        let view_width =
+            outline_view_space_width(width_px, -5.0, 0.25, 40.0, viewport_height, scale, 1.0);
+        let expected_world = width_px * 2.0 * 5.0 / (viewport_height * scale);
+        approx(view_width, expected_world, 1e-6, "view width");
+        let projected_pixels = view_width * viewport_height * scale / (2.0 * 5.0);
+        approx(projected_pixels, width_px, 1e-5, "constant pixel width");
+
+        // Near and far sides of the depth clamp produce the same pixel width.
+        let near_width = outline_view_space_width(3.0, -0.05, 1.0, 10.0, 256.0, scale, 1.0);
+        let far_width = outline_view_space_width(3.0, -100.0, 1.0, 10.0, 256.0, scale, 1.0);
+        approx(
+            near_width,
+            3.0 * 2.0 * 1.0 / (256.0 * scale),
+            1e-6,
+            "near clamped width",
+        );
+        approx(
+            far_width,
+            3.0 * 20.0 / (256.0 * scale),
+            1e-6,
+            "far clamped width",
+        );
+        approx(
+            outline_view_space_width(3.0, -5.0, 1.0, 10.0, 256.0, scale, 0.0),
+            0.0,
+            0.0,
+            "zero vertex weight collapses width",
+        );
+        approx(
+            outline_view_space_width(0.0, -5.0, 1.0, 10.0, 256.0, scale, 1.0),
+            0.0,
+            0.0,
+            "zero pixel width collapses width",
+        );
+        approx(
+            outline_view_space_width(3.0, -5.0, 1.0, 10.0, 256.0, scale, 0.5),
+            outline_view_space_width(3.0, -5.0, 1.0, 10.0, 256.0, scale, 1.0) * 0.5,
+            1e-6,
+            "vertex weight scales width",
+        );
+    }
+
+    #[test]
+    fn outline_weight_channel_resolution_and_vertex_color_weights() {
+        use crate::{AnimeOutlineWeightChannel as Channel, AnimePreset};
+
+        assert_eq!(
+            resolve_outline_weight_channel(AnimePreset::GenshinClassic, Channel::Auto),
+            Channel::VertexColorAlpha
+        );
+        assert_eq!(
+            resolve_outline_weight_channel(AnimePreset::ZzzHybridPbr, Channel::Auto),
+            Channel::VertexColorRed
+        );
+        assert_eq!(
+            resolve_outline_weight_channel(AnimePreset::GenshinClassic, Channel::VertexColorRed),
+            Channel::VertexColorRed,
+            "explicit channel overrides Auto"
+        );
+        assert_eq!(
+            resolve_outline_weight_channel(AnimePreset::ZzzHybridPbr, Channel::VertexColorAlpha),
+            Channel::VertexColorAlpha
+        );
+        assert_eq!(outline_weight_channel_code(Channel::VertexColorAlpha), 0);
+        assert_eq!(outline_weight_channel_code(Channel::VertexColorRed), 1);
+
+        // Alpha and red channels are independent.
+        let color = [0.25, 0.5, 0.75, 1.0];
+        approx(
+            outline_weight_from_vertex_color(AnimePreset::GenshinClassic, Channel::Auto, color),
+            1.0,
+            1e-6,
+            "genshin auto reads alpha",
+        );
+        approx(
+            outline_weight_from_vertex_color(AnimePreset::ZzzHybridPbr, Channel::Auto, color),
+            0.25,
+            1e-6,
+            "zzz auto reads red",
+        );
+        approx(
+            outline_weight_from_vertex_color(
+                AnimePreset::ZzzHybridPbr,
+                Channel::VertexColorAlpha,
+                color,
+            ),
+            1.0,
+            1e-6,
+            "explicit alpha override",
+        );
+        approx(
+            outline_weight_from_vertex_color(
+                AnimePreset::GenshinClassic,
+                Channel::VertexColorRed,
+                color,
+            ),
+            0.25,
+            1e-6,
+            "explicit red override",
+        );
+        // Zero selected channel disables the outline; out-of-range clamps.
+        assert_eq!(
+            outline_weight_from_vertex_color(
+                AnimePreset::GenshinClassic,
+                Channel::Auto,
+                [1.0, 1.0, 1.0, 0.0]
+            ),
+            0.0
+        );
+        assert_eq!(
+            outline_weight_from_vertex_color(
+                AnimePreset::ZzzHybridPbr,
+                Channel::Auto,
+                [0.0, 1.0, 1.0, 1.0]
+            ),
+            0.0
+        );
+        assert_eq!(
+            outline_weight_from_vertex_color(
+                AnimePreset::GenshinClassic,
+                Channel::Auto,
+                [0.0, 0.0, 0.0, 2.0]
+            ),
+            1.0
+        );
+    }
+
+    #[test]
+    fn genshin_outline_palette_uses_five_lightmap_a_zones() {
+        assert_eq!(GENSHIN_OUTLINE_PALETTE.len(), 5);
+        let centers = [0.1, 0.3, 0.5, 0.7, 0.9];
+        for (zone, center) in centers.into_iter().enumerate() {
+            let color = genshin_outline_color([1.0, 1.0, 1.0, center]);
+            assert_eq!(color, GENSHIN_OUTLINE_PALETTE[zone]);
+        }
+        // Floor(A * 5) boundaries and clamping.
+        assert_eq!(
+            genshin_outline_color([0.0; 4])[0],
+            GENSHIN_OUTLINE_PALETTE[0][0]
+        );
+        assert_eq!(
+            genshin_outline_color([0.0, 0.0, 0.0, 0.2]),
+            GENSHIN_OUTLINE_PALETTE[1]
+        );
+        assert_eq!(
+            genshin_outline_color([0.0, 0.0, 0.0, 1.0]),
+            GENSHIN_OUTLINE_PALETTE[4]
+        );
+        // Swizzle applies before the zone lookup (channel A remapped).
+        let swizzle = ChannelSwizzle::new(
+            SwizzleChannel::A,
+            SwizzleChannel::G,
+            SwizzleChannel::B,
+            SwizzleChannel::R,
+        );
+        let swizzled = apply_swizzle([0.9, 0.0, 0.0, 0.0], swizzle.to_uniform());
+        assert_eq!(
+            genshin_outline_color(swizzled),
+            GENSHIN_OUTLINE_PALETTE[4],
+            "swizzled A = source R = 0.9 selects zone 4"
+        );
+    }
+
+    #[test]
+    fn zzz_outline_dynamic_hsv_darkening_differs_by_metallic_and_lighting() {
+        let base = [0.8, 0.3, 0.2];
+
+        let backlit = zzz_outline_color(base, 0.0, -1.0);
+        let mid = zzz_outline_color(base, 0.0, 0.0);
+        let lit = zzz_outline_color(base, 0.0, 1.0);
+        // Lit outline is brighter than backlit; hue is preserved.
+        assert!(lit[0] > mid[0] && mid[0] > backlit[0]);
+        let base_hsv = rgb_to_hsv(base);
+        for (color, n_dot_l) in [(backlit, -1.0), (mid, 0.0), (lit, 1.0)] {
+            let hsv = rgb_to_hsv(color);
+            approx(hsv[0], base_hsv[0], 1e-5, "hue preserved");
+            let expected_v = base_hsv[2]
+                * ZZZ_OUTLINE_VALUE_SCALE
+                * (ZZZ_OUTLINE_BACKLIGHT_FACTOR + ZZZ_OUTLINE_LIT_FACTOR * half_lambert(n_dot_l));
+            approx(hsv[2], expected_v, 1e-5, "value formula");
+        }
+
+        // Metallic lowers value and raises saturation.
+        let nonmetal_lit = zzz_outline_color(base, 0.0, 1.0);
+        let metal_lit = zzz_outline_color(base, 1.0, 1.0);
+        let nonmetal_hsv = rgb_to_hsv(nonmetal_lit);
+        let metal_hsv = rgb_to_hsv(metal_lit);
+        assert!(
+            metal_hsv[2] < nonmetal_hsv[2],
+            "metallic outline must be darker"
+        );
+        assert!(
+            metal_hsv[1] > nonmetal_hsv[1],
+            "metallic outline must be more saturated"
+        );
+        approx(
+            metal_hsv[1],
+            saturate(base_hsv[1] * (1.0 + ZZZ_OUTLINE_METALLIC_SATURATION_GAIN)),
+            1e-5,
+            "metallic saturation",
+        );
+        approx(
+            metal_hsv[2],
+            base_hsv[2] * (ZZZ_OUTLINE_VALUE_SCALE - ZZZ_OUTLINE_METALLIC_VALUE_REDUCTION),
+            1e-5,
+            "metallic value",
+        );
+
+        // Metallic backlit vs lit still differs.
+        let metal_backlit = zzz_outline_color(base, 1.0, -1.0);
+        assert!(metal_lit[0] > metal_backlit[0]);
+        // Grayscale input stays gray (zero saturation) and finite.
+        let gray = zzz_outline_color([0.5, 0.5, 0.5], 0.0, 0.0);
+        approx(gray[0], gray[1], 1e-6, "gray r=g");
+        approx(gray[1], gray[2], 1e-6, "gray g=b");
+        assert!(gray.iter().all(|c| c.is_finite() && *c <= 1.0));
     }
 }
