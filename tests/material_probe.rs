@@ -40,8 +40,9 @@ use bevy::{
 };
 use bevy_hoyo_npr::{
     AnimeCharacterMaterial, AnimeCharacterPlugin, AnimeMaterialConfig, AnimeMaterialKey,
-    AnimeMaterialKind, AnimePreset, GenshinPixelInput, PackedMapBRole, eval_genshin_pixel,
-    genshin_ramp_u, genshin_zone, half_lambert,
+    AnimeMaterialKind, AnimePreset, GenshinPixelInput, PackedMapBRole, ZzzPixelInput,
+    eval_genshin_pixel, eval_zzz_pixel, genshin_ramp_u, genshin_zone, half_lambert,
+    matcap_layer_index, zzz_ramp_u, zzz_shading_id,
 };
 use common::{
     golden_gen::{golden_root, png::decode_png},
@@ -294,27 +295,123 @@ fn genshin_expected_probe_rgb() -> [u8; 3] {
     expected
 }
 
-/// Expected probe color: base_color texel (16,16) (sRGB) multiplied by the
-/// chosen Ramp tail (quiet) row0 column128 (linear), encoded back to sRGB.
+/// Bilinear sample of a linear RGBA8 image at `(u, v)` with clamp addressing.
+fn sample_linear_bilinear(png: &common::golden_gen::png::PngImage, u: f32, v: f32) -> [f32; 3] {
+    let max_x = png.width - 1;
+    let max_y = png.height - 1;
+    let x_f = (u * png.width as f32 - 0.5).clamp(0.0, max_x as f32);
+    let y_f = (v * png.height as f32 - 0.5).clamp(0.0, max_y as f32);
+    let x0 = x_f.floor() as u32;
+    let y0 = y_f.floor() as u32;
+    let x1 = (x0 + 1).min(max_x);
+    let y1 = (y0 + 1).min(max_y);
+    let tx = x_f - x0 as f32;
+    let ty = y_f - y0 as f32;
+    let c00 = png.rgba8_pixel(x0, y0);
+    let c10 = png.rgba8_pixel(x1, y0);
+    let c01 = png.rgba8_pixel(x0, y1);
+    let c11 = png.rgba8_pixel(x1, y1);
+    let mut out = [0.0f32; 3];
+    for (channel, value) in out.iter_mut().enumerate() {
+        let a = f32::from(c00[channel]) / 255.0;
+        let b = f32::from(c10[channel]) / 255.0;
+        let c = f32::from(c01[channel]) / 255.0;
+        let d = f32::from(c11[channel]) / 255.0;
+        let top = a + (b - a) * tx;
+        let bottom = c + (d - c) * tx;
+        *value = top + (bottom - top) * ty;
+    }
+    out
+}
+
+/// Expected ZZZ probe color via the MAT-05 CPU reference at texel (16,16).
+///
+/// The probe quad has world normal +Z, camera view +Z and no DirectionalLight,
+/// so the shader falls back to the +Z light direction. Material is Body/Mix0
+/// with the Golden Mix1/Mix0/5x5 Ramp and MatCap array bound.
+fn zzz_expected_probe_rgb() -> [u8; 3] {
+    let root = golden_root().join("textures");
+    let load = |name: &str| {
+        let path = root.join(name);
+        let bytes = fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        decode_png(&bytes).unwrap_or_else(|err| panic!("decode {}: {err}", path.display()))
+    };
+    let base_png = load("base_color.png");
+    let base_texel = base_png.rgba8_pixel(16, 16);
+    let base_color = [
+        srgb_to_linear(base_texel[0]),
+        srgb_to_linear(base_texel[1]),
+        srgb_to_linear(base_texel[2]),
+    ];
+    let texel_linear = |png: &common::golden_gen::png::PngImage| {
+        let p = png.rgba8_pixel(16, 16);
+        [
+            f32::from(p[0]) / 255.0,
+            f32::from(p[1]) / 255.0,
+            f32::from(p[2]) / 255.0,
+            f32::from(p[3]) / 255.0,
+        ]
+    };
+    let mix1 = texel_linear(&load("zzz_mix1.png"));
+    let mix0 = texel_linear(&load("zzz_mix0.png"));
+    let ramp_png = load("zzz_ramp_5x5.png");
+
+    let normal = [0.0, 0.0, 1.0];
+    let light_dir = [0.0, 0.0, 1.0];
+    let view_dir = [0.0, 0.0, 1.0];
+    let lit_half = half_lambert(1.0);
+    let shading_id = zzz_shading_id(mix1[0]);
+    let level = (lit_half * 5.0).floor().clamp(0.0, 4.0);
+    let ramp_u = zzz_ramp_u(lit_half);
+    let row = shading_id * 5.0 + level;
+    let ramp_color = sample_ramp_row(&ramp_png, ramp_u, row);
+
+    let layer = matcap_layer_index(mix0[3], 4);
+    let layer_png = load(&format!("matcap/layer_{layer:02}.png"));
+    let matcap_sample = sample_linear_bilinear(&layer_png, 0.5, 0.5);
+
+    let input = ZzzPixelInput {
+        material_kind: AnimeMaterialKind::Body.code(),
+        base_color,
+        packed_map_a: mix1,
+        packed_map_b: mix0,
+        ramp_color,
+        normal,
+        tangent: [1.0, 0.0, 0.0],
+        light_dir,
+        view_dir,
+        specular_color: [1.0; 3],
+        specular_intensity: 1.0,
+        matcap_tint: [1.0; 3],
+        matcap_layers: 4,
+        matcap_sample,
+        has_matcap_array: true,
+    };
+    let output = eval_zzz_pixel(&input);
+    println!(
+        "[material_probe] zzz layer={} shading_id={} level={} ramp_u={:.4} \
+         matcap_mask={} emissive_mask={} linear={:?}",
+        output.matcap_layer,
+        output.shading_id,
+        output.level,
+        output.ramp_u,
+        output.matcap_mask,
+        output.emissive_mask,
+        output.color
+    );
+    let mut expected = [0u8; 3];
+    for channel in 0..3 {
+        expected[channel] = (linear_to_srgb(output.color[channel]) * 255.0).round() as u8;
+    }
+    expected
+}
+
+/// Expected probe color: Genshin via MAT-04 CPU reference, ZZZ via MAT-05.
 fn expected_probe_rgb(preset: AnimePreset) -> [u8; 3] {
     if preset == AnimePreset::GenshinClassic {
         return genshin_expected_probe_rgb();
     }
-    let root = golden_root();
-    let base_bytes = fs::read(root.join("textures/base_color.png")).expect("read base_color");
-    let base_png = decode_png(&base_bytes).expect("decode base_color");
-    let base = base_png.rgba8_pixel(16, 16);
-
-    let ramp_bytes = fs::read(root.join("textures/zzz_ramp_5x5.png")).expect("read ramp lut");
-    let ramp_png = decode_png(&ramp_bytes).expect("decode ramp lut");
-    let ramp = ramp_png.rgba8_pixel(128, 0);
-
-    let mut expected = [0u8; 3];
-    for channel in 0..3 {
-        let linear = srgb_to_linear(base[channel]) * (f32::from(ramp[channel]) / 255.0);
-        expected[channel] = (linear_to_srgb(linear) * 255.0).round() as u8;
-    }
-    expected
+    zzz_expected_probe_rgb()
 }
 
 struct GoldenHandles {
@@ -476,14 +573,11 @@ fn run_material_probe(preset: AnimePreset, file_name: &str) -> [u8; 3] {
         .world_mut()
         .resource_mut::<Assets<AnimeCharacterMaterial>>()
         .add(material);
-    // The Genshin probe path samples real vertex UVs; pin every UV to the
-    // deterministic probe texel center so region means stay exact. The ZZZ
-    // placeholder probe keeps its original Cuboid mesh/UV layout unchanged.
+    // Both preset paths sample real vertex UVs; pin every UV to the
+    // deterministic probe texel center so region means stay exact.
     let mut probe_mesh: Mesh = Cuboid::new(2.0, 2.0, 2.0).into();
-    if preset == AnimePreset::GenshinClassic {
-        let probe_uv = [16.5 / 64.0, 16.5 / 64.0];
-        probe_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![probe_uv; 24]);
-    }
+    let probe_uv = [16.5 / 64.0, 16.5 / 64.0];
+    probe_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![probe_uv; 24]);
     let mesh = offscreen
         .app
         .world_mut()

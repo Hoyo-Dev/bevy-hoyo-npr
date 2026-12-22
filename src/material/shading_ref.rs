@@ -38,6 +38,10 @@ pub const GENSHIN_HAIR_SHININESS: f32 = 16.0;
 pub const GENSHIN_METAL_DIFFUSE_GAIN: f32 = 2.0;
 /// MetalMap view-space UV offset scale (matches `anime_material.wesl`).
 pub const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
+/// ZZZ analytic hair highlight exponent (matches `anime_material.wesl`).
+pub const ZZZ_HAIR_SHININESS: f32 = 16.0;
+/// ZZZ dielectric base reflectance used by `F0 = lerp(0.04, BaseColor, Metallic)`.
+pub const ZZZ_DIELECTRIC_F0: f32 = 0.04;
 
 /// Clamp to `[0, 1]`.
 pub fn saturate(x: f32) -> f32 {
@@ -547,6 +551,260 @@ pub fn eval_genshin_pixel(input: &GenshinPixelInput) -> GenshinPixelOutput {
         ramp_u,
         zone,
         hard_specular,
+        hair_highlight,
+    }
+}
+
+/// Inputs for [`eval_zzz_pixel`], mirroring the `PRESET_ZZZ` fragment path in
+/// `src/shaders/anime_material.wesl` (MAT-05).
+///
+/// `packed_map_a` / `packed_map_b` are the already-swizzled texels. The caller
+/// samples the 5x5 Ramp atlas at `(ramp_u, zzz_ramp_row_v(shading_id, level))`
+/// (both coordinates are also returned in [`ZzzPixelOutput`]) and the MatCap
+/// array at the view-normal XY UV for the computed layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZzzPixelInput {
+    /// Encoded `AnimeMaterialKind` (`0=Body, 1=Face, 2=Hair, 3=Metal`).
+    pub material_kind: u32,
+    /// Linear base color RGB.
+    pub base_color: [f32; 3],
+    /// Swizzled Mix1 texel: R ShadingID, G Metallic, B SpecularMask.
+    pub packed_map_a: [f32; 4],
+    /// Swizzled Mix0 texel: R AO, G Roughness, B composite mask, A layer.
+    pub packed_map_b: [f32; 4],
+    /// Ramp color sampled from the 5x5 atlas at `(ramp_u, row center)`.
+    pub ramp_color: [f32; 3],
+    /// World-space shading normal.
+    pub normal: [f32; 3],
+    /// World-space tangent (used by the Hair analytic highlight).
+    pub tangent: [f32; 3],
+    /// Direction from surface towards the main directional light.
+    pub light_dir: [f32; 3],
+    /// Direction from surface towards the view/camera.
+    pub view_dir: [f32; 3],
+    /// Linear `specular_color` RGB.
+    pub specular_color: [f32; 3],
+    /// `specular_intensity` multiplier.
+    pub specular_intensity: f32,
+    /// Linear `matcap_tint` RGB.
+    pub matcap_tint: [f32; 3],
+    /// `AnimeMaterialConfig.matcap_layers`.
+    pub matcap_layers: u32,
+    /// Sampled MatCap RGB for [`ZzzPixelOutput::matcap_layer`] (used only when
+    /// `has_matcap_array` is true).
+    pub matcap_sample: [f32; 3],
+    /// Whether `HAS_MATCAP_ARRAY` is active (false falls back to neutral `[1,1,1]`).
+    pub has_matcap_array: bool,
+}
+
+impl Default for ZzzPixelInput {
+    fn default() -> Self {
+        Self {
+            material_kind: 0,
+            base_color: [1.0; 3],
+            packed_map_a: [0.1, 0.0, 1.0, 1.0],
+            packed_map_b: [1.0, 0.5, 0.0, 0.0],
+            ramp_color: [1.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+            light_dir: [0.0, 0.0, 1.0],
+            view_dir: [0.0, 0.0, 1.0],
+            specular_color: [1.0; 3],
+            specular_intensity: 1.0,
+            matcap_tint: [1.0; 3],
+            matcap_layers: 4,
+            matcap_sample: [1.0; 3],
+            has_matcap_array: false,
+        }
+    }
+}
+
+/// Outputs for [`eval_zzz_pixel`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZzzPixelOutput {
+    /// AO-weighted Ramp diffuse (`base_color * ramp_color * ao`).
+    pub diffuse: [f32; 3],
+    /// GGX highlight plus analytic hair highlight, before the MatCap factor.
+    pub specular: [f32; 3],
+    /// Emissive contribution (`base_color * emissive_mask`).
+    pub emissive: [f32; 3],
+    /// Multiplicative MatCap factor (`mix(1, matcap_sample * tint, mask)`).
+    pub matcap_factor: [f32; 3],
+    /// Final linear color (`(diffuse + specular) * matcap_factor + emissive`).
+    pub color: [f32; 3],
+    /// Computed Ramp U coordinate (`zzz_ramp_u`).
+    pub ramp_u: f32,
+    /// Shading curve ID from `Mix1.R` (`zzz_shading_id`).
+    pub shading_id: f32,
+    /// Ramp level `floor(half_lambert(N·L) * 5)` clamped to `0..=4`.
+    pub level: f32,
+    /// Clamped roughness (`max(Mix0.G, 0.04)`).
+    pub roughness: f32,
+    /// `Mix1.G` Metallic.
+    pub metallic: f32,
+    /// Metallic-aware `F0 = lerp(0.04, base_color, metallic)`.
+    pub f0: [f32; 3],
+    /// MatCap layer selected by `Mix0.A` (`matcap_layer_index`).
+    pub matcap_layer: u32,
+    /// MatCap mask from `Mix0.B < 0.2` branch.
+    pub matcap_mask: f32,
+    /// Emissive mask from `Mix0.B >= 0.2` branch.
+    pub emissive_mask: f32,
+    /// Analytic hair highlight scalar (0 unless `material_kind == 2`).
+    pub hair_highlight: f32,
+}
+
+fn fallback_tangent(normal: [f32; 3]) -> [f32; 3] {
+    let candidate = [
+        normal[1] * 0.0 - normal[2] * 1.0,
+        normal[2] * 0.0 - normal[0] * 0.0,
+        normal[0] * 1.0 - normal[1] * 0.0,
+    ];
+    let len_sq =
+        candidate[0] * candidate[0] + candidate[1] * candidate[1] + candidate[2] * candidate[2];
+    if len_sq < 1e-4 {
+        return [1.0, 0.0, 0.0];
+    }
+    safe_normalize(candidate)
+}
+
+/// CPU reference for the `PRESET_ZZZ` fragment path (MAT-05).
+///
+/// Mirrors `src/shaders/anime_material.wesl`:
+/// - `Mix1` R/G/B → `shading_id`, `metallic`, `specular_mask`
+/// - `Mix0` R/G/B/A → `ao`, clamped `roughness`, MatCap/Emissive masks
+///   (`0.2` threshold) and MatCap layer selector
+/// - 5x5 Ramp color from the caller-sampled `ramp_color`
+/// - stylized GGX highlight via [`zzz_stylized_ggx`] scaled by
+///   `specular_color * specular_intensity`
+/// - analytic hair highlight when `material_kind == 2` (Hair)
+/// - MatCap multiplied in with `matcap_tint` and the MatCap mask; neutral
+///   `[1, 1, 1]` when `has_matcap_array` is false
+/// - emissive `base_color * emissive_mask`
+pub fn eval_zzz_pixel(input: &ZzzPixelInput) -> ZzzPixelOutput {
+    let normal = safe_normalize(input.normal);
+    let light_dir = safe_normalize(input.light_dir);
+    let view_dir = safe_normalize(input.view_dir);
+    let half_raw = [
+        light_dir[0] + view_dir[0],
+        light_dir[1] + view_dir[1],
+        light_dir[2] + view_dir[2],
+    ];
+    let half_dir = safe_normalize(half_raw);
+
+    let n_dot_l = dot3(normal, light_dir);
+    let n_dot_v = dot3(normal, view_dir);
+    let n_dot_h = dot3(normal, half_dir);
+    let lit_half = half_lambert(n_dot_l);
+
+    let shading_id = zzz_shading_id(input.packed_map_a[0]);
+    let level = (lit_half * 5.0).floor().clamp(0.0, 4.0);
+    let ramp_u = zzz_ramp_u(lit_half);
+
+    let metallic = saturate(input.packed_map_a[1]);
+    let spec_mask = saturate(input.packed_map_a[2]);
+    let ao = saturate(input.packed_map_b[0]);
+    let roughness = input.packed_map_b[1].max(GGX_MIN_ROUGHNESS);
+    let masks = decode_mix0_masks(input.packed_map_b[2]);
+    let matcap_mask = masks[0];
+    let emissive_mask = masks[1];
+    let matcap_layer = matcap_layer_index(input.packed_map_b[3], input.matcap_layers);
+
+    let base = input.base_color;
+    let f0 = [
+        ZZZ_DIELECTRIC_F0 + (base[0] - ZZZ_DIELECTRIC_F0) * metallic,
+        ZZZ_DIELECTRIC_F0 + (base[1] - ZZZ_DIELECTRIC_F0) * metallic,
+        ZZZ_DIELECTRIC_F0 + (base[2] - ZZZ_DIELECTRIC_F0) * metallic,
+    ];
+    let spec_base = [
+        input.specular_color[0] * input.specular_intensity,
+        input.specular_color[1] * input.specular_intensity,
+        input.specular_color[2] * input.specular_intensity,
+    ];
+
+    let ramp = input.ramp_color;
+    let diffuse = [
+        base[0] * ramp[0] * ao,
+        base[1] * ramp[1] * ao,
+        base[2] * ramp[2] * ao,
+    ];
+
+    let ggx = zzz_stylized_ggx(n_dot_l, n_dot_v, n_dot_h, roughness, f0, spec_mask);
+    let mut specular = [
+        ggx[0] * spec_base[0],
+        ggx[1] * spec_base[1],
+        ggx[2] * spec_base[2],
+    ];
+
+    let mut hair_highlight = 0.0;
+    if input.material_kind == 2 {
+        let tangent = {
+            let len_sq = input.tangent[0] * input.tangent[0]
+                + input.tangent[1] * input.tangent[1]
+                + input.tangent[2] * input.tangent[2];
+            if len_sq < 1e-6 {
+                fallback_tangent(normal)
+            } else {
+                safe_normalize(input.tangent)
+            }
+        };
+        hair_highlight = analytic_hair_highlight(
+            tangent,
+            normal,
+            half_dir,
+            ZZZ_HAIR_SHININESS,
+            0.0,
+            spec_mask,
+            spec_mask,
+        );
+        specular = [
+            specular[0] + spec_base[0] * hair_highlight,
+            specular[1] + spec_base[1] * hair_highlight,
+            specular[2] + spec_base[2] * hair_highlight,
+        ];
+    }
+
+    let matcap_color = [
+        input.matcap_sample[0] * input.matcap_tint[0],
+        input.matcap_sample[1] * input.matcap_tint[1],
+        input.matcap_sample[2] * input.matcap_tint[2],
+    ];
+    let matcap_factor = if input.has_matcap_array {
+        [
+            1.0 + (matcap_color[0] - 1.0) * matcap_mask,
+            1.0 + (matcap_color[1] - 1.0) * matcap_mask,
+            1.0 + (matcap_color[2] - 1.0) * matcap_mask,
+        ]
+    } else {
+        [1.0, 1.0, 1.0]
+    };
+
+    let emissive = [
+        base[0] * emissive_mask,
+        base[1] * emissive_mask,
+        base[2] * emissive_mask,
+    ];
+    let color = [
+        (diffuse[0] + specular[0]) * matcap_factor[0] + emissive[0],
+        (diffuse[1] + specular[1]) * matcap_factor[1] + emissive[1],
+        (diffuse[2] + specular[2]) * matcap_factor[2] + emissive[2],
+    ];
+
+    ZzzPixelOutput {
+        diffuse,
+        specular,
+        emissive,
+        matcap_factor,
+        color,
+        ramp_u,
+        shading_id,
+        level,
+        roughness,
+        metallic,
+        f0,
+        matcap_layer,
+        matcap_mask,
+        emissive_mask,
         hair_highlight,
     }
 }
@@ -1345,6 +1603,199 @@ mod tests {
             normal: [0.0, 0.0, 0.0],
             view_dir: [0.0, 0.0, 0.0],
             ..genshin_input()
+        });
+        assert!(degenerate.color.iter().all(|c| c.is_finite()));
+    }
+
+    fn zzz_input() -> ZzzPixelInput {
+        ZzzPixelInput {
+            base_color: [0.5, 0.4, 0.3],
+            packed_map_a: [77.0 / 255.0, 0.0, 0.5, 1.0],
+            packed_map_b: [1.0, 0.5, 0.0, 0.0],
+            ramp_color: [0.9, 0.8, 0.7],
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+            light_dir: [0.0, 0.0, 1.0],
+            view_dir: [0.0, 0.0, 1.0],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn eval_zzz_pixel_mix0_b_threshold_bytes() {
+        let byte = |v: u8| f32::from(v) / 255.0;
+
+        // 50/255 < 0.2 → MatCap branch (mask 1), Emissive 0.
+        let below = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, 0.5, byte(50), 0.0],
+            matcap_sample: [0.5, 0.25, 0.75],
+            has_matcap_array: true,
+            ..zzz_input()
+        });
+        assert_eq!(below.matcap_mask, 1.0);
+        assert_eq!(below.emissive_mask, 0.0);
+        assert_eq!(below.emissive, [0.0; 3]);
+        assert_eq!(below.matcap_factor, [0.5, 0.25, 0.75]);
+
+        // 51/255 == 0.2 exact → both masks zero, neutral MatCap factor.
+        let boundary = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, 0.5, byte(51), 0.0],
+            matcap_sample: [0.5, 0.25, 0.75],
+            has_matcap_array: true,
+            ..zzz_input()
+        });
+        assert_eq!(boundary.matcap_mask, 0.0);
+        assert_eq!(boundary.emissive_mask, 0.0);
+        assert_eq!(boundary.matcap_factor, [1.0; 3]);
+        assert_eq!(boundary.emissive, [0.0; 3]);
+
+        // 52/255 > 0.2 → Emissive branch, MatCap 0.
+        let above = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, 0.5, byte(52), 0.0],
+            matcap_sample: [0.5, 0.25, 0.75],
+            has_matcap_array: true,
+            ..zzz_input()
+        });
+        assert_eq!(above.matcap_mask, 0.0);
+        approx(
+            above.emissive_mask,
+            (byte(52) - 0.2) * 1.25,
+            1e-6,
+            "52/255 emissive mask",
+        );
+        approx3(
+            above.emissive,
+            [
+                0.5 * above.emissive_mask,
+                0.4 * above.emissive_mask,
+                0.3 * above.emissive_mask,
+            ],
+            1e-6,
+            "emissive = mask * base_color",
+        );
+        // Threshold transition from 51 → 52 stays continuous (small step).
+        assert!((above.color[0] - boundary.color[0]).abs() < 0.01);
+    }
+
+    #[test]
+    fn eval_zzz_pixel_matcap_layers_zero_through_three() {
+        let expected_layers = [
+            (0.0, 0u32),
+            (32.0 / 255.0, 1),
+            (64.0 / 255.0, 2),
+            (96.0 / 255.0, 3),
+        ];
+        for (selector_a, expected_layer) in expected_layers {
+            let output = eval_zzz_pixel(&ZzzPixelInput {
+                packed_map_b: [1.0, 0.5, 50.0 / 255.0, selector_a],
+                matcap_sample: [0.25, 0.5, 0.75],
+                has_matcap_array: true,
+                ..zzz_input()
+            });
+            assert_eq!(output.matcap_layer, expected_layer);
+            assert_eq!(output.matcap_mask, 1.0);
+            approx3(
+                output.matcap_factor,
+                [0.25, 0.5, 0.75],
+                1e-6,
+                "matcap sample * tint",
+            );
+        }
+        // Layer selection clamps at matcap_layers - 1.
+        let clamped = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, 0.5, 50.0 / 255.0, 96.0 / 255.0],
+            matcap_layers: 2,
+            matcap_sample: [0.25, 0.5, 0.75],
+            has_matcap_array: true,
+            ..zzz_input()
+        });
+        assert_eq!(clamped.matcap_layer, 1);
+
+        // Without HAS_MATCAP_ARRAY the fallback factor is neutral [1, 1, 1].
+        let fallback = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, 0.5, 50.0 / 255.0, 96.0 / 255.0],
+            matcap_sample: [0.25, 0.5, 0.75],
+            has_matcap_array: false,
+            ..zzz_input()
+        });
+        assert_eq!(fallback.matcap_factor, [1.0; 3]);
+        assert_eq!(fallback.matcap_layer, 3);
+
+        // Tinted MatCap scales linearly with the tint.
+        let tinted = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, 0.5, 50.0 / 255.0, 0.0],
+            matcap_tint: [0.5, 2.0, 1.0],
+            matcap_sample: [0.25, 0.5, 0.75],
+            has_matcap_array: true,
+            ..zzz_input()
+        });
+        approx3(
+            tinted.matcap_factor,
+            [0.125, 1.0, 0.75],
+            1e-6,
+            "matcap tint",
+        );
+    }
+
+    #[test]
+    fn eval_zzz_pixel_body_hair_metal_are_distinguishable() {
+        let base = zzz_input();
+        let body = eval_zzz_pixel(&ZzzPixelInput {
+            material_kind: 0,
+            packed_map_a: [77.0 / 255.0, 0.0, 0.5, 1.0],
+            ..base
+        });
+        let hair = eval_zzz_pixel(&ZzzPixelInput {
+            material_kind: 2,
+            packed_map_a: [77.0 / 255.0, 0.0, 0.5, 1.0],
+            ..base
+        });
+        let metal = eval_zzz_pixel(&ZzzPixelInput {
+            material_kind: 3,
+            packed_map_a: [77.0 / 255.0, 1.0, 0.5, 1.0],
+            ..base
+        });
+
+        // Hair keeps diffuse but adds the analytic highlight on top of GGX.
+        assert_eq!(hair.diffuse, body.diffuse);
+        assert!(hair.hair_highlight > 0.0);
+        assert!(hair.specular[0] > body.specular[0]);
+        assert_eq!(body.hair_highlight, 0.0);
+
+        // Metal keeps the same diffuse/GGX pipeline with F0 = base color.
+        approx(metal.metallic, 1.0, 1e-6, "metal metallic");
+        approx3(metal.f0, base.base_color, 1e-6, "metal F0");
+        approx3(body.f0, [ZZZ_DIELECTRIC_F0; 3], 1e-6, "body F0");
+        assert!(metal.specular[0] > body.specular[0]);
+
+        assert_ne!(body.color, hair.color);
+        assert_ne!(body.color, metal.color);
+        assert_ne!(hair.color, metal.color);
+    }
+
+    #[test]
+    fn eval_zzz_pixel_clamps_zero_roughness_and_stays_finite() {
+        let zero = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, 0.0, 0.0, 0.0],
+            ..zzz_input()
+        });
+        let clamped = eval_zzz_pixel(&ZzzPixelInput {
+            packed_map_b: [1.0, GGX_MIN_ROUGHNESS, 0.0, 0.0],
+            ..zzz_input()
+        });
+        assert_eq!(zero.roughness, GGX_MIN_ROUGHNESS);
+        assert!(zero.color.iter().all(|c| c.is_finite()));
+        assert_eq!(zero.specular, clamped.specular);
+        assert_eq!(zero.color, clamped.color);
+
+        // Degenerate light/view/normal stays finite.
+        let degenerate = eval_zzz_pixel(&ZzzPixelInput {
+            normal: [0.0, 0.0, 0.0],
+            light_dir: [0.0, 0.0, 0.0],
+            view_dir: [0.0, 0.0, 0.0],
+            tangent: [0.0, 0.0, 0.0],
+            material_kind: 2,
+            ..zzz_input()
         });
         assert!(degenerate.color.iter().all(|c| c.is_finite()));
     }
