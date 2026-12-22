@@ -29,6 +29,8 @@ pub(crate) fn register_embedded_shaders(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/anime_material.wesl");
     bevy::asset::embedded_asset!(app, "shaders/anime_outline.wesl");
     bevy::asset::embedded_asset!(app, "shaders/eyebrow_overlay.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/hair_mask.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/hair_shadow_proxy.wesl");
     bevy::asset::embedded_asset!(app, "shaders/multiphase_probe.wesl");
     // Shared WESL modules are imported by the root shader; eagerly load them
     // as permanent shader libraries so Bevy's shader cache resolves the module
