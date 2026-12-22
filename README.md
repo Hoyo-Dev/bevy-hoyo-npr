@@ -9,6 +9,11 @@ paths and an offscreen dual-preset baseline example. Milestone **M2** adds the
 constant-screen-width dual-preset outline pass and the `AnimeCameraPreset`
 screen-space depth edge light, both wired into `AnimeCharacterPlugin` by
 default, together with the `outline_lab` offscreen example and pixel baselines.
+Milestone **M3** adds the facial feature stack — eyebrow-through-bangs stencil
+overlay, screen-space/proxy bang shadows, `ContactShadows` integration with
+facial self-shadow masking, optional POSM close-up shadows — composed by the
+unified `AnimeFacePlugin` and covered by the `face_lab` three-tier degradation
+example and baselines.
 The frozen architecture and asset contracts live in
 [`docs/architecture.md`](docs/architecture.md) and
 [`docs/asset_spec.md`](docs/asset_spec.md); later milestones are described in
@@ -121,6 +126,47 @@ disabling outline and disabling depth edge light each restore a visible
 difference, checks both presets stay visually distinct, and asserts zero wgpu
 validation errors. It is ignored by the CPU gate and runs with
 `.\scripts\check.ps1 -Gpu`.
+
+## M3 face lab and degradation baselines
+
+`AnimeFacePlugin` is the unified face composition root: it mounts
+`AnimeRigSyncPlugin`, `EyebrowOverlayPlugin`, `HairShadowPlugin`,
+`AnimeContactShadowPlugin` and `CharacterCloseupShadowPlugin` once each, and
+`AnimeCharacterPlugin` mounts `AnimeFacePlugin` once by default while remaining
+safe under `MinimalPlugins`.
+
+`examples/face_lab.rs` renders the same face-lab proxy scene windowless at
+256x256 under three quality/degradation combinations and writes them to
+`tests/output/` by default:
+
+- `m3_high_full.png` (`PcHigh`): stencil eyebrow overlay through bangs,
+  screen-space bang shadow mask/sampling, `ContactShadows` and POSM on;
+- `m3_medium_proxy.png` (`MobileMedium`): eyebrow overlay and screen-space hair
+  mask off, `AnimeHairShadowProxy` multiply-blend proxy pass on,
+  `ContactShadows` on, POSM off;
+- `m3_low_minimal.png` (`WebLow`): all advanced face/prepass/shadow features
+  off, only the base face material remains.
+
+```powershell
+# Headless render (default); writes tests/output/m3_*.png
+cargo run --example face_lab
+
+# Refresh the committed regression baselines in tests/baselines/
+cargo run --example face_lab -- --update-baselines
+```
+
+`tests/face_lab_baseline.rs` compares region means against
+`tests/baselines/m3_*.png`, asserts the per-tier hair/contact/POSM/prepass/
+eyebrow plans, checks the three renders are visibly distinct (eyebrow overlay
+and proxy darkening included), and asserts zero wgpu validation errors. It is
+ignored by the CPU gate and runs with `.\scripts\check.ps1 -Gpu`.
+
+M3 verification status: the eyebrow overlay pass requires a depth-stencil
+format; on this machine's Vulkan backend (NVIDIA GeForce RTX 4090),
+`Depth32FloatStencil8 = true` and `Depth24PlusStencil8 = true`, and the
+`face_lab` baselines target that backend (generated and regression-run in the
+serial GPU gate slot). Web/Mobile/Metal real-device behavior and Blender 5.2
+remain **to be verified separately** in their own environments.
 
 ## Verification
 

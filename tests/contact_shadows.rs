@@ -383,7 +383,9 @@ fn new_contact_offscreen(
         GltfPlugin::default(),
         PbrPlugin::default(),
     ));
-    app.add_plugins((AnimeCharacterPlugin, AnimeContactShadowPlugin));
+    // `AnimeCharacterPlugin` now composes `AnimeFacePlugin`, which mounts
+    // `AnimeContactShadowPlugin` exactly once by default.
+    app.add_plugins(AnimeCharacterPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_once());
 
     while app.plugins_state() == PluginsState::Adding {

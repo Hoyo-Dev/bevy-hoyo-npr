@@ -461,7 +461,8 @@ impl StencilSupport {
 - 本 ADR 与 [`asset_spec.md`](asset_spec.md) 为文档交付（FND-02），不改 Rust 源码、`Cargo.toml`/`Cargo.lock`、`scripts/` 或 `.github/`，不运行重量级编译门禁。
 - 验证状态（截至 FND-02 评审修订）：
   - **已实测**：FND-03（`#8`，`d7c41db`，已合入 `origin/main`）完成无窗口离屏渲染夹具与冒烟测试；本机默认 Vulkan（RTX 4090）与 DX12 后端离屏渲染验证已通过。FND-07 及后续 GPU Issue 仍须按 `.\scripts\check.ps1 -Gpu` 完成其各自的 Depth-Stencil / 多阶段渲染验证；
+  - **M3 已实测硬件/格式结论**：本机默认 Vulkan 后端（NVIDIA GeForce RTX 4090）上 `Depth32FloatStencil8 = true`、`Depth24PlusStencil8 = true`，`StencilSupport::probe_render_device` 选择 `Depth32FloatStencil8`；`AnimeFacePlugin` 统一装配五个面部子插件，`AnimeCharacterPlugin` 默认单次装配。`FACE-05` `face_lab` 三档降级基线（`m3_high_full.png` / `m3_medium_proxy.png` / `m3_low_minimal.png`）将在获准的串行 GPU 门禁槽位于该后端生成并回归；
   - **需另行验证**：Blender 5.2 headless 烘焙脚本自测，由 TOOL-02 在具备 Blender 5.2 的环境验证；
-  - **需另行验证**：Web（`wasm32-unknown-unknown`/WebGPU）、Mobile（Android/iOS）与 Metal 实机行为，由 PERF-02/DOC-01 在对应环境验证；
+  - **需另行验证**：Web（`wasm32-unknown-unknown`/WebGPU）、Mobile（Android/iOS）与 Metal 实机行为（以及缺少 Depth-Stencil 格式时的 `ANIME_STENCIL_UNSUPPORTED` 回退实机路径），由 PERF-02/DOC-01 在对应环境验证；
   - 本机无 Blender 5.2 或 Web/Mobile/Metal 环境时不得在收尾评论中虚报通过；GPU 相关验证状态以 FND-03/FND-07 及后续 Issue 的实测记录为准。
 - 所有后续实现 Issue 若发现 Bevy 0.20.1 API 细节与文档中的描述有出入（如具体系统标签名、`AsBindGroup` 属性语法），**不得静默偏离契约**：保持本文冻结的类型名、布局、顺序与语义不变，并在对应 Issue 中记录实现适配；若必须改变契约，先修订 ADR 并经负责人评审。
