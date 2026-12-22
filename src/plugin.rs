@@ -9,6 +9,7 @@ use crate::config::{
     AnimeMaterialConfig, AnimeMaterialKind, AnimeOutlineWeightChannel, ChannelSwizzle,
     PackedMapBRole, SwizzleChannel,
 };
+use crate::face::AnimeRigSyncPlugin;
 use crate::material::AnimeMaterialPlugin;
 use crate::preset::{AnimePreset, AnimePresetKey};
 
@@ -45,10 +46,14 @@ pub struct AnimeCharacterPlugin;
 impl Plugin for AnimeCharacterPlugin {
     fn build(&self, app: &mut App) {
         register_anime_types(app);
+        // Composition root: mount asset diagnostics/conversion, rig sync and
+        // materials exactly once. `AnimeAssetPlugin` owns the diagnostic
+        // message registration; `AnimeRigSyncPlugin` guards its own
+        // initialization so the compatibility add inside `AnimeMaterialPlugin`
+        // becomes a no-op; `AnimeMaterialPlugin` itself skips headless apps
+        // without an `AssetServer` (e.g. `MinimalPlugins` smoke tests).
         app.add_plugins(AnimeAssetPlugin);
-
-        if app.world().contains_resource::<AssetServer>() {
-            app.add_plugins(AnimeMaterialPlugin);
-        }
+        app.add_plugins(AnimeRigSyncPlugin);
+        app.add_plugins(AnimeMaterialPlugin);
     }
 }
