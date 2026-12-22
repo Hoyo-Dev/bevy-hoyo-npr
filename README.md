@@ -2,12 +2,13 @@
 
 Unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR character rendering plugin for **Bevy 0.20** (pinned to `=0.20.1`).
 
-This repository is in the initial `FND-01` skeleton stage: the workspace, plugin
-stub, offline tooling stub and verification gates are in place; the frozen
-architecture and asset contracts are in
-[`docs/architecture.md`](docs/architecture.md) and
-[`docs/asset_spec.md`](docs/asset_spec.md), and rendering features will be added
-by the follow-up issues described in [`docs/plan.md`](docs/plan.md).
+Milestone **M1** is landing the dual-preset material pipeline: the workspace
+provides the unified plugin composition root (`AnimeCharacterPlugin`), Golden
+manifest/glTF material conversion, runtime texture diagnostics, both WESL shading
+paths and an offscreen dual-preset baseline example. The frozen architecture and
+asset contracts live in [`docs/architecture.md`](docs/architecture.md) and
+[`docs/asset_spec.md`](docs/asset_spec.md); later milestones are described in
+[`docs/plan.md`](docs/plan.md).
 
 Contributor and agent rules live in [`AGENTS.md`](AGENTS.md), with detailed
 conventions in [`docs/agents/`](docs/agents/).
@@ -43,6 +44,29 @@ scripts/check.ps1      # local verification script
 
 The `refs/` directory is **local-only reference material** and is ignored by
 git; no game-derived assets are committed to this repository.
+
+## M1 dual-preset example and baselines
+
+`examples/dual_preset.rs` loads `assets/fixtures/golden/manifest.json` and
+`character.gltf`, converts both preset material sets (`GenshinClassic` and
+`ZzzHybridPbr`), renders windowless 256x256 offscreen scenes with `Msaa::Off`,
+`Tonemapping::Linear`, `DepthPrepass`, `NormalPrepass`, `HeadDirectionTracker`
+and `AnimeDayNight`, and writes `m1_genshin.png` / `m1_zzz.png` to the
+git-ignored `tests/output/` directory:
+
+```powershell
+# Headless render (default); writes tests/output/m1_genshin.png and m1_zzz.png
+cargo run --example dual_preset
+
+# Refresh the committed regression baselines in tests/baselines/
+cargo run --example dual_preset -- --update-baselines
+```
+
+`tests/dual_preset_baseline.rs` renders both presets offscreen and compares
+background/face/body/hair/metal region means against `tests/baselines/m1_*.png`,
+checks that the presets are visually distinct, validates all eight Golden
+materials with zero texture diagnostics, and asserts no wgpu validation errors
+are logged. It is ignored by the CPU gate and runs with `.\scripts\check.ps1 -Gpu`.
 
 ## Verification
 
