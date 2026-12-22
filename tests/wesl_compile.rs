@@ -15,9 +15,9 @@ use std::{
 };
 
 use bevy_hoyo_npr::{
-    ANIME_OUTLINE_SHADER_PATH, ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF, AnimeCharacterMaterial,
-    AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset, PackedMapBRole,
-    SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
+    ANIME_EYEBROW_SHADER_PATH, ANIME_OUTLINE_SHADER_PATH, ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF,
+    AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset,
+    PackedMapBRole, SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
 };
 use wesl::{
     CompileOptions, Resolver,
@@ -30,6 +30,9 @@ const ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::anime_material";
 
 /// Root module path for the embedded outline shader (`embedded://bevy_hoyo_npr/shaders/anime_outline.wesl`).
 const OUTLINE_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::anime_outline";
+
+/// Root module path for the embedded eyebrow overlay shader (`embedded://bevy_hoyo_npr/shaders/eyebrow_overlay.wesl`).
+const EYEBROW_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::eyebrow_overlay";
 
 /// Shared WESL library modules under `src/shaders/common/` (MAT-03).
 const COMMON_MODULES: [&str; 4] = [
@@ -586,6 +589,44 @@ fn anime_outline_wesl_compiles_and_validates_preset_skin_morph_matrix() {
     println!(
         "[wesl_compile] validated anime_outline.wesl preset/skin/morph matrix ({compiled_combinations} combos + fallbacks)"
     );
+}
+
+#[test]
+fn eyebrow_overlay_wesl_compiles_and_validates_default_combination() {
+    let env = environment().unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        ANIME_EYEBROW_SHADER_PATH,
+        "embedded://bevy_hoyo_npr/shaders/eyebrow_overlay.wesl"
+    );
+
+    let shader_source = include_str!("../src/shaders/eyebrow_overlay.wesl");
+    assert!(shader_source.contains("fn vertex"));
+    assert!(shader_source.contains("fn fragment"));
+    assert!(shader_source.contains("EYEBROW_OVERLAY_COLOR"));
+
+    let base_defs = [
+        "MESH_PIPELINE",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_UVS",
+        "VERTEX_UVS_A",
+        "VERTEX_TANGENTS",
+        "VERTEX_COLORS",
+    ];
+    let options = CompileOptions {
+        imports: true,
+        condcomp: true,
+        visibility: false,
+        ..Default::default()
+    };
+    let wgsl =
+        compile_module_and_validate(env, EYEBROW_ROOT_MODULE, &base_defs, "fn vertex", options);
+    assert!(
+        wgsl.contains("fn fragment"),
+        "compiled eyebrow_overlay.wesl must contain both vertex and fragment entry points"
+    );
+    println!("[wesl_compile] validated eyebrow_overlay.wesl default combination");
 }
 
 #[test]
