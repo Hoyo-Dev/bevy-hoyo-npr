@@ -33,6 +33,16 @@ fn zzz_stylized_ggx(
     return fresnel * scale;
 }
 
+// Screen-space depth edge light modulation (OUT-02).
+// `edge` is the 0..1 depth discontinuity weight, `n_dot_l` / `n_dot_v` are the
+// world-space light and view dot products. Mirrors `edge_light_falloff` in
+// `src/outline/edge_light.rs`.
+fn depth_edge_light_falloff(edge: f32, n_dot_l: f32, n_dot_v: f32) -> f32 {
+    let lit_mask = 0.35 + 0.65 * saturate(n_dot_l * 0.5 + 0.5);
+    let fresnel = pow(1.0 - saturate(n_dot_v), 3.0);
+    return saturate(edge) * lit_mask * (0.25 + 0.75 * fresnel);
+}
+
 // Analytic hair highlight (anisotropic Kajiya-Kay style) shared by Genshin
 // HairSpec and ZZZ hair shading. `shift` offsets the tangent along the normal
 // (e.g. `HairSpec.G - 0.5`), `main_mask` / `secondary_mask` gate the primary

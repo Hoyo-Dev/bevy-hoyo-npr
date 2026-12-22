@@ -481,6 +481,24 @@ fn anime_material_wesl_compiles_with_bevy_pipeline_defs() {
     ];
     compile_and_validate(env, &main_defs);
     compile_and_validate(env, &prepass_defs);
+
+    // Depth edge light path: main shader specialized with DEPTH_PREPASS +
+    // NORMAL_PREPASS + DEPTH_EDGE_LIGHT_ENABLED reads prepass depth/normals.
+    let mut edge_main_defs = main_defs.to_vec();
+    edge_main_defs.extend([
+        "DEPTH_EDGE_LIGHT_ENABLED",
+        "DEPTH_PREPASS",
+        "NORMAL_PREPASS",
+        "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
+        "VIEW_PROJECTION_PERSPECTIVE",
+    ]);
+    compile_and_validate(env, &edge_main_defs);
+
+    // Prepass alpha discard path (MAY_DISCARD) must compile and validate in
+    // the shared PREPASS_PIPELINE entry.
+    let mut discard_prepass_defs = prepass_defs.to_vec();
+    discard_prepass_defs.extend(["MAY_DISCARD", "VERTEX_UVS_A"]);
+    compile_and_validate(env, &discard_prepass_defs);
 }
 
 #[test]
@@ -574,6 +592,9 @@ fn shader_def_table_matches_frozen_adr_bits_and_shader_source() {
     assert!(shader_file.is_file());
     assert!(shader_source.contains("bevy_pbr::prepass::io::VertexOutput"));
     assert!(shader_source.contains("bevy_pbr::render::forward_io::VertexOutput"));
+    assert!(shader_source.contains("bevy_pbr::prepass::utils"));
+    assert!(shader_source.contains("depth_ndc_to_view_z"));
+    assert!(shader_source.contains("MAY_DISCARD"));
 }
 
 #[test]
