@@ -16,9 +16,9 @@ use std::{
 
 use bevy_hoyo_npr::{
     ANIME_EYEBROW_SHADER_PATH, ANIME_HAIR_MASK_SHADER_PATH, ANIME_HAIR_SHADOW_PROXY_SHADER_PATH,
-    ANIME_OUTLINE_SHADER_PATH, ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF, AnimeCharacterMaterial,
-    AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset, PackedMapBRole,
-    SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
+    ANIME_LOGC_LUT_SHADER_PATH, ANIME_OUTLINE_SHADER_PATH, ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF,
+    AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset,
+    PackedMapBRole, SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
 };
 use wesl::{
     CompileOptions, Resolver,
@@ -40,6 +40,9 @@ const HAIR_MASK_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::hair_mask";
 
 /// Root module path for the embedded proxy hair shadow shader (`embedded://bevy_hoyo_npr/shaders/hair_shadow_proxy.wesl`).
 const HAIR_SHADOW_PROXY_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::hair_shadow_proxy";
+
+/// Root module path for the embedded LogC LUT post-process shader.
+const LOGC_LUT_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::logc_lut";
 
 /// Shared WESL library modules under `src/shaders/common/` (MAT-03).
 const COMMON_MODULES: [&str; 4] = [
@@ -698,6 +701,55 @@ fn hair_mask_and_shadow_proxy_wesl_compile_and_validate_default_combination() {
     println!(
         "[wesl_compile] validated hair_mask.wesl and hair_shadow_proxy.wesl default combinations"
     );
+}
+
+#[test]
+fn logc_lut_wesl_compiles_and_validates_strip_and_3d_variants() {
+    let env = environment().unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        ANIME_LOGC_LUT_SHADER_PATH,
+        "embedded://bevy_hoyo_npr/shaders/logc_lut.wesl"
+    );
+    let shader_source = include_str!("../src/shaders/logc_lut.wesl");
+    assert!(shader_source.contains("@if(LOG_LUT_3D)"));
+    assert!(shader_source.contains("@if(!LOG_LUT_3D)"));
+    assert!(shader_source.contains("common::math"));
+    assert!(shader_source.contains("linear_to_logc"));
+    assert!(shader_source.contains("texture_3d"));
+    assert!(shader_source.contains("logc_lut_strip_slice_uv"));
+    assert!(shader_source.contains("logc_lut_compress_channel"));
+
+    let options = CompileOptions {
+        imports: true,
+        condcomp: true,
+        visibility: false,
+        ..Default::default()
+    };
+    for defs in [&[][..], &["LOG_LUT_3D"][..]] {
+        let wgsl = compile_module_and_validate(
+            env,
+            LOGC_LUT_ROOT_MODULE,
+            defs,
+            "fn fragment",
+            options.clone(),
+        );
+        assert!(
+            wgsl.contains("fn fragment"),
+            "compiled logc_lut.wesl must contain the fragment entry point for defs {defs:?}"
+        );
+        if defs.contains(&"LOG_LUT_3D") {
+            assert!(
+                wgsl.contains("texture_3d") || wgsl.contains("texture_3d<f32>"),
+                "LOG_LUT_3D variant must bind a 3D LUT texture"
+            );
+        } else {
+            assert!(
+                wgsl.contains("logc_lut_strip_slice_uv"),
+                "default variant must sample the packed 2D strip"
+            );
+        }
+    }
+    println!("[wesl_compile] validated logc_lut.wesl with LOG_LUT_3D off and on");
 }
 
 #[test]
