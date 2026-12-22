@@ -7,7 +7,9 @@
 pub mod diagnostics;
 pub mod gltf;
 pub mod manifest;
+pub mod smooth_normals;
 
 pub use diagnostics::*;
 pub use gltf::*;
 pub use manifest::*;
+pub use smooth_normals::*;
