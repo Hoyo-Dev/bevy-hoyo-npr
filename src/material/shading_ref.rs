@@ -30,6 +30,14 @@ pub const RAMP_U_MAX: f32 = 0.997;
 pub const RAMP_SHADOW_RANGE_BIAS: f32 = 0.003;
 /// `Mix0.B` segmentation threshold (`docs/asset_spec.md` §3.7).
 pub const MIX0_THRESHOLD: f32 = 0.2;
+/// Genshin hard-edge Blinn-Phong shininess exponent (matches `anime_material.wesl`).
+pub const GENSHIN_SPEC_SHININESS: f32 = 32.0;
+/// Genshin analytic hair highlight exponent (matches `anime_material.wesl`).
+pub const GENSHIN_HAIR_SHININESS: f32 = 16.0;
+/// MetalMap diffuse gain: `MetalMap.G = 0.5` maps to a neutral multiplier of `1.0`.
+pub const GENSHIN_METAL_DIFFUSE_GAIN: f32 = 2.0;
+/// MetalMap view-space UV offset scale (matches `anime_material.wesl`).
+pub const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
 
 /// Clamp to `[0, 1]`.
 pub fn saturate(x: f32) -> f32 {
@@ -339,6 +347,208 @@ pub fn face_sdf_shadow(s: f32, threshold: f32, softness: f32) -> f32 {
     let width = softness.max(1e-5);
     let t = ((s - threshold) / width).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Inputs for [`eval_genshin_pixel`], mirroring the `PRESET_GENSHIN` fragment
+/// path in `src/shaders/anime_material.wesl`.
+///
+/// `packed_map_a` / `packed_map_b` are the already-swizzled texels, and
+/// `ramp_day` / `ramp_night` are the separately sampled Ramp row colors (day
+/// row `zone`, night row `5 + zone`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GenshinPixelInput {
+    /// Encoded `AnimeMaterialKind` (`0=Body, 1=Face, 2=Hair, 3=Metal`).
+    pub material_kind: u32,
+    /// Encoded `PackedMapBRole` (`0=Auto, 1=FaceSdf, 2=MetalMap, 3=HairSpec, 4=Mix0, 5=Unused`).
+    pub packed_map_b_role: u32,
+    /// Linear base color RGB.
+    pub base_color: [f32; 3],
+    /// Swizzled ILM (`LightMap`) texel: R highlight/metal, G AO/shadow, B threshold, A zone.
+    pub packed_map_a: [f32; 4],
+    /// Swizzled `packed_map_b` texel (`MetalMap` or `HairSpec` depending on branch).
+    pub packed_map_b: [f32; 4],
+    /// Ramp day-row color sampled at `(ramp_u, v_center(zone))`.
+    pub ramp_day: [f32; 3],
+    /// Ramp night-row color sampled at `(ramp_u, v_center(5 + zone))`.
+    pub ramp_night: [f32; 3],
+    /// Vertex color (`COLOR_0`); `.r` weights the Ramp shadow term. Use `1.0` when absent.
+    pub vertex_color: [f32; 4],
+    /// World-space shading normal.
+    pub normal: [f32; 3],
+    /// World-space tangent (HairSpec analytic highlight).
+    pub tangent: [f32; 3],
+    /// Direction from surface towards the main directional light.
+    pub light_dir: [f32; 3],
+    /// Direction from surface towards the view/camera.
+    pub view_dir: [f32; 3],
+    /// Linear `specular_color` RGB.
+    pub specular_color: [f32; 3],
+    /// `specular_intensity` multiplier.
+    pub specular_intensity: f32,
+    /// `AnimeDayNight.weight` (clamped to `[0, 1]`).
+    pub day_night_weight: f32,
+    /// `AnimeMaterialConfig.ramp_shadow_range`.
+    pub ramp_shadow_range: f32,
+}
+
+impl Default for GenshinPixelInput {
+    fn default() -> Self {
+        Self {
+            material_kind: 0,
+            packed_map_b_role: 5,
+            base_color: [1.0; 3],
+            packed_map_a: [1.0, 1.0, 0.0, 0.1],
+            packed_map_b: [1.0; 4],
+            ramp_day: [1.0; 3],
+            ramp_night: [1.0; 3],
+            vertex_color: [1.0; 4],
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+            light_dir: [0.0, 0.0, 1.0],
+            view_dir: [0.0, 0.0, 1.0],
+            specular_color: [1.0; 3],
+            specular_intensity: 1.0,
+            day_night_weight: 0.0,
+            ramp_shadow_range: 0.5,
+        }
+    }
+}
+
+/// Outputs for [`eval_genshin_pixel`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GenshinPixelOutput {
+    /// Ramp-blended diffuse color before MetalMap/HairSpec modulation.
+    pub diffuse: [f32; 3],
+    /// Specular contribution (hard Blinn-Phong + Metal/Hair branches).
+    pub specular: [f32; 3],
+    /// Final linear color (`diffuse + specular`).
+    pub color: [f32; 3],
+    /// The day/night blended Ramp color.
+    pub ramp_color: [f32; 3],
+    /// Computed Ramp U coordinate (`genshin_ramp_u`).
+    pub ramp_u: f32,
+    /// Ramp zone from `LightMap.a`.
+    pub zone: f32,
+    /// Hard-edge Blinn-Phong specular mask (`0` or `1`).
+    pub hard_specular: f32,
+    /// Analytic hair highlight scalar (0 unless the Hair branch is active).
+    pub hair_highlight: f32,
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// CPU reference for the `PRESET_GENSHIN` fragment path (MAT-04).
+///
+/// Mirrors `src/shaders/anime_material.wesl`:
+/// - shadow weight = `half_lambert(N·L) * saturate(vColor.r) * saturate(ilm.g)`
+/// - `ramp_u = genshin_ramp_u(shadow_weight, ramp_shadow_range)`
+/// - day/night Ramp colors are blended with `day_night_weight`
+/// - hard-edge specular via [`genshin_hard_specular`] scaled by
+///   `specular_color * specular_intensity * ilm.r`
+/// - `Metal` (`kind == 3` or `role == 2`) multiplies diffuse by
+///   `MetalMap.G * GENSHIN_METAL_DIFFUSE_GAIN` and specular by `MetalMap.R`
+/// - `Hair` (`kind == 2` or `role == 3`) adds [`analytic_hair_highlight`]
+///   driven by `HairSpec` R/G/B (`shift = G - 0.5`)
+pub fn eval_genshin_pixel(input: &GenshinPixelInput) -> GenshinPixelOutput {
+    let normal = safe_normalize(input.normal);
+    let light_dir = safe_normalize(input.light_dir);
+    let view_dir = safe_normalize(input.view_dir);
+    let half_raw = [
+        light_dir[0] + view_dir[0],
+        light_dir[1] + view_dir[1],
+        light_dir[2] + view_dir[2],
+    ];
+    let half_dir = safe_normalize(half_raw);
+
+    let n_dot_l = dot3(normal, light_dir);
+    let shadow_weight =
+        half_lambert(n_dot_l) * saturate(input.vertex_color[0]) * saturate(input.packed_map_a[1]);
+    let ramp_u = genshin_ramp_u(shadow_weight, input.ramp_shadow_range);
+    let zone = genshin_zone(input.packed_map_a[3]);
+    let ramp_color = blend_day_night(input.ramp_day, input.ramp_night, input.day_night_weight);
+
+    let base = [
+        input.base_color[0],
+        input.base_color[1],
+        input.base_color[2],
+    ];
+    let mut diffuse = [
+        base[0] * ramp_color[0],
+        base[1] * ramp_color[1],
+        base[2] * ramp_color[2],
+    ];
+
+    let spec_base = [
+        input.specular_color[0] * input.specular_intensity,
+        input.specular_color[1] * input.specular_intensity,
+        input.specular_color[2] * input.specular_intensity,
+    ];
+    let hard_specular = genshin_hard_specular(
+        dot3(normal, half_dir),
+        GENSHIN_SPEC_SHININESS,
+        input.packed_map_a[2],
+    );
+    let spec_scale = input.packed_map_a[0] * hard_specular;
+    let mut specular = [
+        spec_base[0] * spec_scale,
+        spec_base[1] * spec_scale,
+        spec_base[2] * spec_scale,
+    ];
+
+    let is_metal = input.material_kind == 3 || input.packed_map_b_role == 2;
+    let is_hair = input.material_kind == 2 || input.packed_map_b_role == 3;
+    let mut hair_highlight = 0.0;
+
+    if is_metal {
+        let metal_diffuse = input.packed_map_b[1] * GENSHIN_METAL_DIFFUSE_GAIN;
+        let metal_spec = input.packed_map_b[0];
+        diffuse = [
+            diffuse[0] * metal_diffuse,
+            diffuse[1] * metal_diffuse,
+            diffuse[2] * metal_diffuse,
+        ];
+        specular = [
+            specular[0] * metal_spec,
+            specular[1] * metal_spec,
+            specular[2] * metal_spec,
+        ];
+    }
+
+    if is_hair {
+        hair_highlight = analytic_hair_highlight(
+            input.tangent,
+            normal,
+            half_dir,
+            GENSHIN_HAIR_SHININESS,
+            input.packed_map_b[1] - 0.5,
+            input.packed_map_b[0],
+            input.packed_map_b[2],
+        );
+        let hair_scale = input.packed_map_a[0] * hair_highlight;
+        specular = [
+            specular[0] + spec_base[0] * hair_scale,
+            specular[1] + spec_base[1] * hair_scale,
+            specular[2] + spec_base[2] * hair_scale,
+        ];
+    }
+
+    let color = [
+        diffuse[0] + specular[0],
+        diffuse[1] + specular[1],
+        diffuse[2] + specular[2],
+    ];
+    GenshinPixelOutput {
+        diffuse,
+        specular,
+        color,
+        ramp_color,
+        ramp_u,
+        zone,
+        hard_specular,
+        hair_highlight,
+    }
 }
 
 #[cfg(test)]
@@ -927,5 +1137,215 @@ mod tests {
             apply_swizzle(texel, config.swizzle_packed_map_a.to_uniform()),
             config.swizzle_packed_map_a.apply(texel)
         );
+    }
+
+    fn genshin_input() -> GenshinPixelInput {
+        GenshinPixelInput {
+            base_color: [0.5, 0.4, 0.3],
+            packed_map_a: [0.6, 0.8, 0.25, 0.3],
+            packed_map_b: [1.0, 1.0, 1.0, 1.0],
+            ramp_day: [0.9, 0.7, 0.4],
+            ramp_night: [0.2, 0.3, 0.8],
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0],
+            light_dir: [0.0, 0.0, 1.0],
+            view_dir: [0.0, 0.0, 1.0],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn eval_genshin_pixel_day_night_weights_blend_linearly() {
+        let base = genshin_input();
+        let day = eval_genshin_pixel(&GenshinPixelInput {
+            day_night_weight: 0.0,
+            ..base
+        });
+        let mid = eval_genshin_pixel(&GenshinPixelInput {
+            day_night_weight: 0.5,
+            ..base
+        });
+        let night = eval_genshin_pixel(&GenshinPixelInput {
+            day_night_weight: 1.0,
+            ..base
+        });
+
+        assert_eq!(day.ramp_color, base.ramp_day);
+        assert_eq!(night.ramp_color, base.ramp_night);
+        approx3(
+            mid.ramp_color,
+            [0.55, 0.5, 0.6],
+            1e-6,
+            "day/night 0.5 blend",
+        );
+        approx3(
+            mid.color,
+            blend_day_night(day.color, night.color, 0.5),
+            1e-6,
+            "final color midpoint",
+        );
+        // Out-of-range weights clamp to day/night.
+        let clamped_low = eval_genshin_pixel(&GenshinPixelInput {
+            day_night_weight: -2.0,
+            ..base
+        });
+        let clamped_high = eval_genshin_pixel(&GenshinPixelInput {
+            day_night_weight: 3.0,
+            ..base
+        });
+        assert_eq!(clamped_low.color, day.color);
+        assert_eq!(clamped_high.color, night.color);
+        // Day and night output differ and follow distinct day/night row colors.
+        assert_ne!(day.color, night.color);
+        let day_red_bias = day.color[0] - day.color[2];
+        let night_red_bias = night.color[0] - night.color[2];
+        assert!(day_red_bias > night_red_bias);
+    }
+
+    #[test]
+    fn eval_genshin_pixel_body_hair_metal_are_distinguishable() {
+        let base = genshin_input();
+        let body = eval_genshin_pixel(&GenshinPixelInput {
+            material_kind: 0,
+            packed_map_b_role: 5,
+            ..base
+        });
+        let metal = eval_genshin_pixel(&GenshinPixelInput {
+            material_kind: 3,
+            packed_map_b_role: 2,
+            packed_map_b: [0.5, 0.25, 0.5, 1.0],
+            ..base
+        });
+        let hair = eval_genshin_pixel(&GenshinPixelInput {
+            material_kind: 2,
+            packed_map_b_role: 3,
+            packed_map_b: [1.0, 0.25, 1.0, 1.0],
+            ..base
+        });
+
+        // Metal: diffuse * (G * 2), specular * R.
+        let expected_metal_diffuse = [
+            body.diffuse[0] * 0.5,
+            body.diffuse[1] * 0.5,
+            body.diffuse[2] * 0.5,
+        ];
+        approx3(metal.diffuse, expected_metal_diffuse, 1e-6, "metal diffuse");
+        approx3(
+            metal.specular,
+            [
+                body.specular[0] * 0.5,
+                body.specular[1] * 0.5,
+                body.specular[2] * 0.5,
+            ],
+            1e-6,
+            "metal specular",
+        );
+        assert_eq!(metal.hair_highlight, 0.0);
+
+        // Hair: diffuse unchanged, analytic highlight adds specular energy.
+        assert_eq!(hair.diffuse, body.diffuse);
+        assert!(hair.hair_highlight > 0.0);
+        assert!(hair.specular[0] > body.specular[0]);
+
+        assert_ne!(body.color, metal.color);
+        assert_ne!(body.color, hair.color);
+        assert_ne!(metal.color, hair.color);
+
+        // Branch activation also works via role or kind alone.
+        let metal_by_role = eval_genshin_pixel(&GenshinPixelInput {
+            material_kind: 0,
+            packed_map_b_role: 2,
+            packed_map_b: [0.5, 0.25, 0.5, 1.0],
+            ..base
+        });
+        assert_eq!(metal_by_role.diffuse, metal.diffuse);
+        let hair_by_role = eval_genshin_pixel(&GenshinPixelInput {
+            material_kind: 0,
+            packed_map_b_role: 3,
+            packed_map_b: [1.0, 0.25, 1.0, 1.0],
+            ..base
+        });
+        assert_eq!(hair_by_role.hair_highlight, hair.hair_highlight);
+    }
+
+    #[test]
+    fn eval_genshin_pixel_hard_specular_sides_and_no_highlight() {
+        // N·H = 1 at light == view == normal: specular fires as long as
+        // ILM.B >= 0; grazing angles fall below the threshold.
+        let lit = eval_genshin_pixel(&GenshinPixelInput {
+            packed_map_a: [1.0, 1.0, 0.25, 0.1],
+            ..genshin_input()
+        });
+        assert_eq!(lit.hard_specular, 1.0);
+        approx3(lit.specular, [1.0, 1.0, 1.0], 1e-6, "lit hard specular");
+
+        // N·H = 1 => pow(1, 32) = 1 >= 1 - B for any B >= 0, so B=0 still fires.
+        let threshold_zero = eval_genshin_pixel(&GenshinPixelInput {
+            packed_map_a: [1.0, 1.0, 0.0, 0.1],
+            ..genshin_input()
+        });
+        assert_eq!(threshold_zero.hard_specular, 1.0);
+        assert_eq!(genshin_hard_specular(1.0, GENSHIN_SPEC_SHININESS, 0.0), 1.0);
+
+        // Grazing half-angle side: light at 90 degrees to view on the normal,
+        // N·H = cos(45°) = 0.707, pow(0.707, 32) << 1 → no highlight for
+        // any sensible positive threshold.
+        let no_specular = eval_genshin_pixel(&GenshinPixelInput {
+            packed_map_a: [1.0, 1.0, 0.25, 0.1],
+            light_dir: [1.0, 0.0, 0.0],
+            ..genshin_input()
+        });
+        assert_eq!(no_specular.hard_specular, 0.0);
+        assert_eq!(no_specular.specular, [0.0; 3]);
+
+        // Threshold boundary both sides: N·H = 0.9, shininess 2 → 0.81.
+        // threshold 0.2 → 1 - 0.2 = 0.8 <= 0.81 (on); threshold 0.015 →
+        // 1 - 0.015 = 0.985 > 0.81 (off).
+        assert_eq!(genshin_hard_specular(0.9, 2.0, 0.2), 1.0);
+        assert_eq!(genshin_hard_specular(0.9, 2.0, 0.015), 0.0);
+
+        // ILM.R scales the specular multiplier.
+        let dim = eval_genshin_pixel(&GenshinPixelInput {
+            packed_map_a: [0.25, 1.0, 0.25, 0.1],
+            ..genshin_input()
+        });
+        approx3(dim.specular, [0.25; 3], 1e-6, "ILM.R specular multiplier");
+    }
+
+    #[test]
+    fn eval_genshin_pixel_ramp_right_end_clamps_and_handles_degenerate_light() {
+        // Shadow weight saturates the Ramp U clamp at 0.997.
+        let clamped = eval_genshin_pixel(&GenshinPixelInput {
+            packed_map_a: [0.5, 1.0, 0.5, 0.9],
+            vertex_color: [1.0, 1.0, 1.0, 1.0],
+            light_dir: [0.0, 0.0, 1.0],
+            ramp_shadow_range: 0.5,
+            ..genshin_input()
+        });
+        assert_eq!(clamped.ramp_u, RAMP_U_MAX);
+        assert_eq!(clamped.zone, 4.0);
+
+        // Smallest valid shadow range still clamps rather than exceeding 0.997.
+        let clamped_small_range = eval_genshin_pixel(&GenshinPixelInput {
+            ramp_shadow_range: 0.0031,
+            ..genshin_input()
+        });
+        assert_eq!(clamped_small_range.ramp_u, RAMP_U_MAX);
+
+        // Vertex color fallback 1.0 and zero/degenerate light direction stay finite.
+        let no_light = eval_genshin_pixel(&GenshinPixelInput {
+            light_dir: [0.0, 0.0, 0.0],
+            vertex_color: [1.0, 1.0, 1.0, 1.0],
+            ..genshin_input()
+        });
+        assert!(no_light.ramp_u.is_finite());
+        assert!(no_light.color.iter().all(|c| c.is_finite()));
+        // Degenerate normal/view stay finite too.
+        let degenerate = eval_genshin_pixel(&GenshinPixelInput {
+            normal: [0.0, 0.0, 0.0],
+            view_dir: [0.0, 0.0, 0.0],
+            ..genshin_input()
+        });
+        assert!(degenerate.color.iter().all(|c| c.is_finite()));
     }
 }

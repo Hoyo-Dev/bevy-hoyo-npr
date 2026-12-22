@@ -104,7 +104,15 @@ impl Resolver for SourceResolver {
             ));
         };
         if key == "constants" {
-            return Ok(Cow::Owned("const MATERIAL_BIND_GROUP = 2;\n".to_string()));
+            // Mirrors the `constants` module Bevy generates from the view/mesh
+            // shader-def values injected by `MeshPipeline` at runtime.
+            return Ok(Cow::Owned(
+                "const MATERIAL_BIND_GROUP = 2;\n\
+                 const MAX_DIRECTIONAL_LIGHTS = 10;\n\
+                 const MAX_CASCADES_PER_LIGHT = 4;\n\
+                 const MAX_RECT_LIGHTS = 8;\n"
+                    .to_string(),
+            ));
         }
         self.sources
             .get(&key)
