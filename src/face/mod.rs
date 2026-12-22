@@ -7,11 +7,13 @@
 pub mod contact_shadow;
 pub mod eyebrow_overlay;
 pub mod hair_shadow;
+pub mod posm;
 pub mod rig;
 pub mod stencil;
 
 pub use contact_shadow::*;
 pub use eyebrow_overlay::*;
 pub use hair_shadow::*;
+pub use posm::*;
 pub use rig::*;
 pub use stencil::*;
