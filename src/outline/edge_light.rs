@@ -205,6 +205,17 @@ pub fn resolve_msaa_conflict(preset: &mut AnimeCameraPreset, msaa: Option<Msaa>)
     }
 }
 
+type CameraPresetQueryItem<'a> = (
+    Entity,
+    &'a mut AnimeCameraPreset,
+    Option<&'a AnimeQualityPreset>,
+    Option<&'a Msaa>,
+    Option<&'a DepthPrepass>,
+    Option<&'a NormalPrepass>,
+    Option<&'a Tonemapping>,
+    Option<&'a ContactShadows>,
+);
+
 /// System applying [`AnimeCameraPreset`] to every `Camera3d` entity.
 ///
 /// Enforces `Msaa::Off` and `Tonemapping::Linear`, mounts `DepthPrepass`,
@@ -214,19 +225,7 @@ pub fn resolve_msaa_conflict(preset: &mut AnimeCameraPreset, msaa: Option<Msaa>)
 pub fn apply_anime_camera_preset_system(
     mut commands: Commands,
     global_quality: Option<Res<AnimeQualityPreset>>,
-    mut cameras: Query<
-        (
-            Entity,
-            &mut AnimeCameraPreset,
-            Option<&AnimeQualityPreset>,
-            Option<&Msaa>,
-            Option<&DepthPrepass>,
-            Option<&NormalPrepass>,
-            Option<&Tonemapping>,
-            Option<&ContactShadows>,
-        ),
-        With<Camera3d>,
-    >,
+    mut cameras: Query<CameraPresetQueryItem<'_>, With<Camera3d>>,
 ) {
     let fallback_quality = global_quality.map(|q| *q).unwrap_or_default();
     for (
