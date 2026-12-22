@@ -484,6 +484,32 @@ fn anime_material_wesl_compiles_with_bevy_pipeline_defs() {
 }
 
 #[test]
+fn face_uniform_uses_independent_binding_and_keeps_texture_slots() {
+    let material_source = include_str!("../src/material/anime_material.rs");
+    assert!(
+        material_source.contains("#[uniform(13, AnimeFaceUniform)]"),
+        "AnimeFaceUniform must bind independently at binding 13"
+    );
+    let shader_source = include_str!("../src/shaders/anime_material.wesl");
+    assert!(shader_source.contains("@binding(13) var<uniform> face_uniform"));
+    assert!(shader_source.contains("struct AnimeFaceUniform"));
+    assert!(shader_source.contains("fn anime_face_sdf_shadow"));
+    for helper in [
+        "face_sdf_light_xz",
+        "face_sdf_sample_coords",
+        "face_sdf_light_factor",
+        "face_sdf_shadow",
+    ] {
+        assert!(
+            shader_source.contains(helper),
+            "anime_material.wesl must wire common::sdf helper `{helper}`"
+        );
+    }
+    assert_eq!(TEXTURE_SLOT_COUNT, 6);
+    assert_eq!(SAMPLER_SLOT_COUNT, 6);
+}
+
+#[test]
 fn material_slots_stay_within_the_six_texture_budget() {
     assert_eq!(TEXTURE_SLOT_COUNT, 6);
     assert_eq!(SAMPLER_SLOT_COUNT, 6);
