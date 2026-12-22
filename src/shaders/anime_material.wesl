@@ -1,11 +1,12 @@
-// Formal AnimeCharacterMaterial WESL shader (MAT-01 / MAT-04).
+// Formal AnimeCharacterMaterial WESL shader (MAT-01 / MAT-04 / MAT-05).
 //
 // Shared entry for the main forward pass and the prepass:
 // - `PREPASS_PIPELINE` selects the prepass fragment entry (writes view-space
 //   normals for NormalPrepass / deferred prepass).
 // - `PRESET_GENSHIN` implements the GenshinClassic shading path (ILM +
 //   10-row day/night Ramp + hard-edge Blinn-Phong specular + MetalMap/HairSpec).
-// - `PRESET_ZZZ` keeps the MAT-01 placeholder skeleton until MAT-05 lands.
+// - `PRESET_ZZZ` implements the ZzzHybridPbr shading path (Mix1 + Mix0 +
+//   5x5 Ramp atlas + MatCap array + stylized GGX + analytic hair highlight).
 // - `HAS_NORMAL_MAP`, `HAS_MATCAP_ARRAY`, `FACE_SDF_ENABLED`,
 //   `DEPTH_EDGE_LIGHT_ENABLED` and `HAIR_SHADOW_ENABLED` gate optional slots
 //   and screen-space features statically.
@@ -16,10 +17,16 @@ import bevy_pbr::prepass::io::VertexOutput;
 import bevy_pbr::render::forward_io::VertexOutput;
 
 // Shared shading math library (MAT-03).
-import super::common::math::{apply_swizzle, swizzle_channel, safe_normalize, saturate, half_lambert};
-import super::common::lighting::{genshin_hard_specular, analytic_hair_highlight};
+import super::common::math::{
+    apply_swizzle, swizzle_channel, safe_normalize, saturate, half_lambert,
+    decode_mix0_masks, matcap_layer_index,
+};
+import super::common::lighting::{
+    genshin_hard_specular, analytic_hair_highlight, zzz_stylized_ggx,
+};
 import super::common::ramp::{
     genshin_ramp_u, genshin_zone, genshin_ramp_row_v, blend_day_night,
+    zzz_shading_id, zzz_ramp_u, zzz_ramp_row_v,
 };
 // View uniforms and the scene directional light list (group 0, Bevy built-in).
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
@@ -28,6 +35,7 @@ const GENSHIN_SPEC_SHININESS: f32 = 32.0;
 const GENSHIN_HAIR_SHININESS: f32 = 16.0;
 const GENSHIN_METAL_DIFFUSE_GAIN: f32 = 2.0;
 const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
+const ZZZ_HAIR_SHININESS: f32 = 16.0;
 
 struct AnimeMaterialUniform {
     material_kind: u32,
@@ -110,43 +118,131 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = vec3<f32>(1.0);
 
     @if(PRESET_ZZZ) {
-        // MAT-01 ZzzHybridPbr placeholder skeleton (MAT-05 replaces it).
-        // Fixed texel-center probe coordinates keep results deterministic.
-        let probe_uv = vec2<f32>(16.5 / 64.0, 16.5 / 64.0);
-        let base_color = textureSample(base_color_texture, base_color_sampler, probe_uv);
+        // Real ZzzHybridPbr shading (MAT-05).
+        var uv = vec2<f32>(0.5, 0.5);
+        @if(VERTEX_UVS_A) {
+            uv = in.uv;
+        }
+        var world_tangent = vec3<f32>(0.0);
+        @if(VERTEX_TANGENTS) {
+            world_tangent = in.world_tangent.xyz;
+        }
 
-        let packed_map_a_texel = textureSample(packed_map_a_texture, packed_map_a_sampler, probe_uv);
-        let packed_map_a = apply_swizzle(packed_map_a_texel, material.swizzle_packed_map_a);
-        let packed_map_b_texel = textureSample(packed_map_b_texture, packed_map_b_sampler, probe_uv);
-        let packed_map_b = apply_channel_swizzle(packed_map_b_texel, material.swizzle_packed_map_b);
-        let packed_map_a_neutral = packed_map_a * 0.0 + vec4<f32>(1.0);
-        let packed_map_b_neutral = packed_map_b * 0.0 + vec4<f32>(1.0);
+        let base_color = textureSample(base_color_texture, base_color_sampler, uv).rgb;
 
-        let ramp_uv = vec2<f32>(128.5 / 256.0, 0.5 / 25.0);
-        let ramp = textureSample(ramp_lut_texture, ramp_lut_sampler, ramp_uv);
-
-        let preset_neutral = 1.0 + 0.0 * (
-            f32(material.flags) +
-            f32(material.material_kind) +
-            f32(material.packed_map_b_role) +
-            material.ramp_shadow_range +
-            material.matcap_tint.r + material.matcap_tint.g +
-            material.matcap_tint.b + material.matcap_tint.a
+        // Mix1 (packed_map_a): R ShadingID, G Metallic, B SpecularMask.
+        let mix1 = apply_swizzle(
+            textureSample(packed_map_a_texture, packed_map_a_sampler, uv),
+            material.swizzle_packed_map_a,
         );
 
-        color = base_color.rgb * ramp.rgb * packed_map_a_neutral.rgb *
-            packed_map_b_neutral.rgb * preset_neutral;
+        // Mix0 (packed_map_b): R AO, G Roughness, B MatCap/Emissive mask,
+        // A MatCap layer selector. Face uses the FaceSDF role instead and
+        // keeps the neutral Mix0 payload until MAT-06 wires SDF shading.
+        var mix0 = vec4<f32>(1.0, 1.0, 0.0, 0.0);
+        @if(!FACE_SDF_ENABLED) {
+            mix0 = apply_swizzle(
+                textureSample(packed_map_b_texture, packed_map_b_sampler, uv),
+                material.swizzle_packed_map_b,
+            );
+        }
+
+        let normal = safe_normalize(in.world_normal);
+        let light_dir = genshin_light_direction();
+        let to_view = safe_normalize(view.world_position - in.world_position.xyz);
+        let half_dir = safe_normalize(light_dir + to_view);
+
+        let n_dot_l = dot(normal, light_dir);
+        let n_dot_v = dot(normal, to_view);
+        let n_dot_h = dot(normal, half_dir);
+        let lit_half = half_lambert(n_dot_l);
+
+        // 5x5 curve atlas row center sampling avoids bleeding between rows.
+        let shading_id = zzz_shading_id(mix1.r);
+        let level = clamp(floor(lit_half * 5.0), 0.0, 4.0);
+        let ramp_u = zzz_ramp_u(lit_half);
+        let ramp_color = textureSample(
+            ramp_lut_texture,
+            ramp_lut_sampler,
+            vec2<f32>(ramp_u, zzz_ramp_row_v(shading_id, level)),
+        ).rgb;
+
+        let metallic = saturate(mix1.g);
+        let spec_mask = saturate(mix1.b);
+        let ao = saturate(mix0.r);
+        let roughness = max(mix0.g, 0.04);
+        let masks = decode_mix0_masks(mix0.b);
+        let matcap_mask = masks.x;
+        let emissive_mask = masks.y;
+
+        // Metallic-aware F0 = lerp(0.04, BaseColor, Metallic).
+        let f0 = mix(vec3<f32>(0.04), base_color, metallic);
+        let spec_base = material.specular_color.rgb * material.specular_color.a;
+
+        let diffuse = base_color * ramp_color * ao;
+        var specular = zzz_stylized_ggx(
+            n_dot_l,
+            n_dot_v,
+            n_dot_h,
+            roughness,
+            f0,
+            spec_mask,
+        ) * spec_base;
+
+        // Analytic hair highlight for Hair parts.
+        if (material.material_kind == 2u) {
+            var tangent = world_tangent;
+            if (dot(tangent, tangent) < 1e-6) {
+                tangent = genshin_fallback_tangent(normal);
+            }
+            let hair_highlight = analytic_hair_highlight(
+                safe_normalize(tangent),
+                normal,
+                half_dir,
+                ZZZ_HAIR_SHININESS,
+                0.0,
+                spec_mask,
+                spec_mask,
+            );
+            specular = specular + spec_base * hair_highlight;
+        }
+
+        var shaded = diffuse + specular;
+
+        // MatCap array sampled with view-space normal XY; neutral [1,1,1]
+        // fallback when the array slot is disabled (WebLow / unbound).
+        @if(HAS_MATCAP_ARRAY) {
+            let view_normal = safe_normalize(
+                (view.view_from_world * vec4<f32>(normal, 0.0)).xyz
+            );
+            let matcap_uv = view_normal.xy * 0.5 + vec2<f32>(0.5);
+            let layers = u32(clamp(material.matcap_tint.a, 1.0, 8.0));
+            let layer = matcap_layer_index(mix0.a, layers);
+            let matcap_sample = textureSample(
+                matcap_array_texture,
+                matcap_array_sampler,
+                matcap_uv,
+                layer,
+            ).rgb;
+            let matcap_color = matcap_sample * material.matcap_tint.rgb;
+            shaded = shaded * mix(vec3<f32>(1.0), matcap_color, matcap_mask);
+        }
+
+        // Emissive: EmissiveMask * base_color from the Mix0.B >= 0.2 branch.
+        let emissive = base_color * emissive_mask;
+        color = shaded + emissive;
 
         @if(HAS_NORMAL_MAP) {
-            let normal_sample = textureSample(normal_texture, normal_sampler, probe_uv);
-            color = color * normal_sample.b;
-        }
-        @if(HAS_MATCAP_ARRAY) {
-            let matcap_sample = textureSample(matcap_array_texture, matcap_array_sampler, probe_uv, 0);
-            color = color * matcap_sample.a;
+            let normal_sample = textureSample(normal_texture, normal_sampler, uv);
+            color = color * (1.0 + 0.0 * normal_sample.b);
         }
         @if(FACE_SDF_ENABLED) {
-            color = color * packed_map_b.a;
+            let face_threshold = textureSample(
+                packed_map_b_texture,
+                packed_map_b_sampler,
+                uv,
+            );
+            color = color * (1.0 + 0.0 * face_threshold.r);
         }
     }
 
