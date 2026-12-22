@@ -15,9 +15,10 @@ use std::{
 };
 
 use bevy_hoyo_npr::{
-    ANIME_EYEBROW_SHADER_PATH, ANIME_OUTLINE_SHADER_PATH, ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF,
-    AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset,
-    PackedMapBRole, SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
+    ANIME_EYEBROW_SHADER_PATH, ANIME_HAIR_MASK_SHADER_PATH, ANIME_HAIR_SHADOW_PROXY_SHADER_PATH,
+    ANIME_OUTLINE_SHADER_PATH, ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF, AnimeCharacterMaterial,
+    AnimeMaterialConfig, AnimeMaterialKey, AnimeMaterialKind, AnimePreset, PackedMapBRole,
+    SAMPLER_SLOT_COUNT, SHADER_DEF_TABLE, TEXTURE_SLOT_COUNT,
 };
 use wesl::{
     CompileOptions, Resolver,
@@ -33,6 +34,12 @@ const OUTLINE_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::anime_outline";
 
 /// Root module path for the embedded eyebrow overlay shader (`embedded://bevy_hoyo_npr/shaders/eyebrow_overlay.wesl`).
 const EYEBROW_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::eyebrow_overlay";
+
+/// Root module path for the embedded hair mask shader (`embedded://bevy_hoyo_npr/shaders/hair_mask.wesl`).
+const HAIR_MASK_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::hair_mask";
+
+/// Root module path for the embedded proxy hair shadow shader (`embedded://bevy_hoyo_npr/shaders/hair_shadow_proxy.wesl`).
+const HAIR_SHADOW_PROXY_ROOT_MODULE: &str = "bevy_hoyo_npr::shaders::hair_shadow_proxy";
 
 /// Shared WESL library modules under `src/shaders/common/` (MAT-03).
 const COMMON_MODULES: [&str; 4] = [
@@ -630,6 +637,70 @@ fn eyebrow_overlay_wesl_compiles_and_validates_default_combination() {
 }
 
 #[test]
+fn hair_mask_and_shadow_proxy_wesl_compile_and_validate_default_combination() {
+    let env = environment().unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        ANIME_HAIR_MASK_SHADER_PATH,
+        "embedded://bevy_hoyo_npr/shaders/hair_mask.wesl"
+    );
+    assert_eq!(
+        ANIME_HAIR_SHADOW_PROXY_SHADER_PATH,
+        "embedded://bevy_hoyo_npr/shaders/hair_shadow_proxy.wesl"
+    );
+
+    let hair_mask_source = include_str!("../src/shaders/hair_mask.wesl");
+    assert!(hair_mask_source.contains("fn vertex"));
+    assert!(hair_mask_source.contains("fn fragment"));
+
+    let proxy_source = include_str!("../src/shaders/hair_shadow_proxy.wesl");
+    assert!(proxy_source.contains("fn vertex"));
+    assert!(proxy_source.contains("fn fragment"));
+    assert!(proxy_source.contains("HAIR_SHADOW_PROXY_COLOR"));
+
+    let base_defs = [
+        "MESH_PIPELINE",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_UVS",
+        "VERTEX_UVS_A",
+        "VERTEX_TANGENTS",
+        "VERTEX_COLORS",
+    ];
+    let options = CompileOptions {
+        imports: true,
+        condcomp: true,
+        visibility: false,
+        ..Default::default()
+    };
+    let mask_wgsl = compile_module_and_validate(
+        env,
+        HAIR_MASK_ROOT_MODULE,
+        &base_defs,
+        "fn vertex",
+        options.clone(),
+    );
+    assert!(
+        mask_wgsl.contains("fn fragment"),
+        "compiled hair_mask.wesl must contain both vertex and fragment entry points"
+    );
+    let proxy_wgsl = compile_module_and_validate(
+        env,
+        HAIR_SHADOW_PROXY_ROOT_MODULE,
+        &base_defs,
+        "fn vertex",
+        options.clone(),
+    );
+    assert!(
+        proxy_wgsl.contains("fn fragment"),
+        "compiled hair_shadow_proxy.wesl must contain both vertex and fragment entry points"
+    );
+    println!(
+        "[wesl_compile] validated hair_mask.wesl and hair_shadow_proxy.wesl default combinations"
+    );
+}
+
+#[test]
 fn shared_common_wesl_modules_compile_and_validate_independently() {
     let env = environment().unwrap_or_else(|err| panic!("{err}"));
     for module in COMMON_MODULES {
@@ -709,6 +780,31 @@ fn anime_material_wesl_compiles_with_bevy_pipeline_defs() {
     let mut discard_prepass_defs = prepass_defs.to_vec();
     discard_prepass_defs.extend(["MAY_DISCARD", "VERTEX_UVS_A"]);
     compile_and_validate(env, &discard_prepass_defs);
+
+    // Hair shadow branch (FACE-02): HAIR_SHADOW_ENABLED consumes the shared
+    // DepthPrepass depth and the view transmission slot (bindings 24/25).
+    for preset_def in ["PRESET_GENSHIN", "PRESET_ZZZ"] {
+        let mut hair_defs: Vec<&str> = main_defs
+            .iter()
+            .copied()
+            .filter(|def| *def != "PRESET_ZZZ")
+            .collect();
+        hair_defs.extend([
+            preset_def,
+            "HAIR_SHADOW_ENABLED",
+            "DEPTH_PREPASS",
+            "NORMAL_PREPASS",
+            "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
+            "VIEW_TRANSMISSION_TEXTURE",
+            "FACE_SDF_ENABLED",
+            "VIEW_PROJECTION_PERSPECTIVE",
+        ]);
+        let wgsl = compile_and_validate(env, &hair_defs);
+        assert!(
+            wgsl.contains("anime_hair_shadow_mask"),
+            "HAIR_SHADOW_ENABLED branch must compile the hair shadow sampler for {preset_def}"
+        );
+    }
 }
 
 #[test]

@@ -43,6 +43,11 @@ import bevy_pbr::render::mesh_view_bindings::{view, lights};
 import bevy_pbr::prepass::utils as prepass_utils;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
+// Screen-space hair mask (FACE-02). The R8Unorm mask shares the view
+// transmission texture slot (view bind group bindings 24/25), keeping the
+// frozen material 1..=12 texture/sampler layout intact.
+@if(HAIR_SHADOW_ENABLED && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE)
+import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 
 const GENSHIN_SPEC_SHININESS: f32 = 32.0;
 const GENSHIN_HAIR_SHININESS: f32 = 16.0;
@@ -60,6 +65,17 @@ const EDGE_LIGHT_RELATIVE_DEPTH_THRESHOLD: f32 = 0.02;
 const EDGE_LIGHT_MIN_DEPTH_THRESHOLD: f32 = 0.01;
 const EDGE_LIGHT_STRENGTH: f32 = 0.65;
 const MAY_DISCARD_ALPHA_THRESHOLD: f32 = 0.5;
+
+// Mirrors `src/face/hair_shadow.rs` (FACE-02 CPU reference).
+const HAIR_SHADOW_REFERENCE_DEPTH: f32 = 5.0;
+const HAIR_SHADOW_BASE_PIXELS: f32 = 16.0;
+const HAIR_SHADOW_MIN_PIXEL_SCALE: f32 = 0.5;
+const HAIR_SHADOW_MAX_PIXEL_SCALE: f32 = 2.0;
+const HAIR_SHADOW_DEPTH_BIAS: f32 = 0.0001;
+const HAIR_SHADOW_STRENGTH: f32 = 0.65;
+const HAIR_SHADOW_MIN_COVERAGE: f32 = 0.25;
+const HAIR_SHADOW_FULL_COVERAGE: f32 = 0.75;
+const HAIR_SHADOW_TINT: vec3<f32> = vec3<f32>(0.35, 0.32, 0.45);
 
 struct AnimeMaterialUniform {
     material_kind: u32,
@@ -127,6 +143,59 @@ fn genshin_light_direction() -> vec3<f32> {
     return direction;
 }
 
+// Screen-space bang shadow mask (FACE-02). Offsets the fragment screen
+// coordinate toward the view-space projected main light, samples the R8Unorm
+// hair mask, and compares the shared DepthPrepass (reverse-Z: closer samples
+// have a greater depth value) to decide whether hair occludes this face pixel.
+@if(HAIR_SHADOW_ENABLED && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE)
+fn anime_hair_shadow_mask(frag_coord: vec4<f32>, viewport_size: vec2<f32>) -> f32 {
+    let current_depth = frag_coord.z;
+    let current_view_z = depth_ndc_to_view_z(current_depth);
+    let view_depth = max(abs(current_view_z), 1e-4);
+    let world_light = genshin_light_direction();
+    let view_light = (view.view_from_world * vec4<f32>(world_light, 0.0)).xyz;
+    // View space is +Y up; screen pixel space is +Y down.
+    let screen_light = vec2<f32>(view_light.x, -view_light.y);
+    var screen_dir = vec2<f32>(0.0, 1.0);
+    let xy_len = length(screen_light);
+    if (xy_len > 1e-4) {
+        screen_dir = screen_light / xy_len;
+    }
+    let pixel_scale = clamp(
+        view_depth / HAIR_SHADOW_REFERENCE_DEPTH,
+        HAIR_SHADOW_MIN_PIXEL_SCALE,
+        HAIR_SHADOW_MAX_PIXEL_SCALE,
+    );
+    let offset_pixels = screen_dir * (HAIR_SHADOW_BASE_PIXELS * pixel_scale);
+    let max_coord = max(viewport_size - vec2<f32>(1.0), vec2<f32>(0.0));
+    let sample_pixel = clamp(frag_coord.xy + offset_pixels, vec2<f32>(0.0), max_coord);
+    let sample_uv = sample_pixel / max(viewport_size, vec2<f32>(1.0));
+    let coverage = textureSampleLevel(
+        view_transmission_texture,
+        view_transmission_sampler,
+        sample_uv,
+        0.0,
+    ).r;
+    if (coverage <= HAIR_SHADOW_MIN_COVERAGE) {
+        return 0.0;
+    }
+    let sample_depth = prepass_utils::prepass_depth(
+        vec4<f32>(sample_pixel, 0.0, 0.0),
+        0u,
+    );
+    if (!(sample_depth > current_depth + HAIR_SHADOW_DEPTH_BIAS)) {
+        return 0.0;
+    }
+    let t = clamp(
+        (coverage - HAIR_SHADOW_MIN_COVERAGE) /
+            (HAIR_SHADOW_FULL_COVERAGE - HAIR_SHADOW_MIN_COVERAGE),
+        0.0,
+        1.0,
+    );
+    let falloff = t * t * (3.0 - 2.0 * t);
+    return falloff * HAIR_SHADOW_STRENGTH;
+}
+
 // Deterministic tangent fallback when the mesh has no TANGENT attribute.
 fn genshin_fallback_tangent(normal: vec3<f32>) -> vec3<f32> {
     let candidate = cross(normal, vec3<f32>(0.0, 1.0, 0.0));
@@ -188,6 +257,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     var color = vec3<f32>(1.0);
+    var hair_shadow = 0.0;
+    @if(HAIR_SHADOW_ENABLED && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE) {
+        @if(FACE_SDF_ENABLED) {
+            if (material.material_kind == 1u) {
+                hair_shadow = anime_hair_shadow_mask(in.position, view.viewport.zw);
+            }
+        }
+    }
 
     @if(PRESET_ZZZ) {
         // Real ZzzHybridPbr shading (MAT-05).
@@ -234,7 +311,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let n_dot_h = dot(normal, half_dir);
         // Face SDF shadow weight drives the Ramp lookup; it is zero for
         // non-face materials so their shading stays unchanged.
-        let lit_half = half_lambert(n_dot_l) * (1.0 - face_shadow);
+        let lit_half = half_lambert(n_dot_l) * (1.0 - face_shadow) *
+            (1.0 - hair_shadow * 0.35);
 
         // 5x5 curve atlas row center sampling avoids bleeding between rows.
         let shading_id = zzz_shading_id(mix1.r);
@@ -357,7 +435,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // Half-Lambert * vertex color R * ILM.G drives the Ramp U coordinate;
         // the FaceSDF shadow weight attenuates it for facial materials.
         let shadow_weight = half_lambert(dot(normal, light_dir)) *
-            saturate(vertex_color.r) * saturate(ilm.g) * (1.0 - face_shadow);
+            saturate(vertex_color.r) * saturate(ilm.g) * (1.0 - face_shadow) *
+            (1.0 - hair_shadow * 0.35);
         let ramp_u = genshin_ramp_u(shadow_weight, material.ramp_shadow_range);
         let zone = genshin_zone(ilm.a);
         // Day and night rows are sampled independently to avoid row bleeding.
@@ -491,8 +570,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         );
         color = color + vec3<f32>(1.0, 0.97, 0.92) * (edge_falloff * EDGE_LIGHT_STRENGTH);
     }
-    @if(HAIR_SHADOW_ENABLED)
-    color = color * (1.0 + 0.0 * material.reserved.y);
+    @if(HAIR_SHADOW_ENABLED && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE) {
+        color = color * mix(vec3<f32>(1.0), HAIR_SHADOW_TINT, hair_shadow);
+    }
 
     let _unused_probe_input = in.position;
     return vec4<f32>(color, 1.0);
