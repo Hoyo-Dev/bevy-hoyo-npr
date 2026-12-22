@@ -188,7 +188,10 @@ fn camera_preset_default_assembly_and_quality_override() {
     let medium = world.get::<AnimeCameraPreset>(medium_camera).unwrap();
     assert!(medium.enable_depth_edge_light);
     assert!(medium.enable_contact_shadows);
-    assert!(!medium.enable_hair_shadow);
+    assert!(
+        medium.enable_hair_shadow,
+        "MobileMedium keeps the hair shadow master switch for the proxy pass"
+    );
     assert!(!medium.enable_eyebrow_overlay);
     assert!(!medium.enable_character_posm);
 

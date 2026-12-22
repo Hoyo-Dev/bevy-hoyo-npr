@@ -568,7 +568,13 @@ fn format_mean(mean: [f32; 3]) -> String {
 fn count_changed_pixels(a: &CapturedImage, b: &CapturedImage, threshold: u8) -> u64 {
     assert_eq!((a.width, a.height), (b.width, b.height));
     let mut changed = 0u64;
-    for (pa, pb) in a.pixels.chunks_exact(4).zip(b.pixels.chunks_exact(4)) {
+    for (pa, pb) in a
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.pixels.as_chunks::<4>().0.iter())
+    {
         let delta = (0..3)
             .map(|channel| pa[channel].abs_diff(pb[channel]))
             .max()
@@ -588,8 +594,10 @@ fn count_brightened_pixels(before: &CapturedImage, after: &CapturedImage, thresh
     let mut brightened = 0u64;
     for (pa, pb) in before
         .pixels
-        .chunks_exact(4)
-        .zip(after.pixels.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.pixels.as_chunks::<4>().0.iter())
     {
         if luminance(pb) - luminance(pa) > threshold {
             brightened += 1;

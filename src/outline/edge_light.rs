@@ -177,7 +177,12 @@ pub const fn quality_capabilities(quality: AnimeQualityPreset) -> CameraPresetCa
 pub fn apply_quality_intersection(preset: &mut AnimeCameraPreset, quality: AnimeQualityPreset) {
     let caps = quality_capabilities(quality);
     preset.enable_depth_edge_light &= caps.depth_edge_light;
-    preset.enable_hair_shadow &= caps.hair_shadow;
+    // `enable_hair_shadow` is the master switch for both the screen-space
+    // mask and the `AnimeHairShadowProxy` pass. `MobileMedium` disables the
+    // screen-space mask but still supports the proxy pass, so keep the master
+    // switch unless neither hair-shadow path is available at this grade.
+    preset.enable_hair_shadow &=
+        caps.hair_shadow || crate::quality_supports_hair_shadow_proxy(quality);
     preset.enable_eyebrow_overlay &= caps.eyebrow_overlay;
     preset.enable_outline &= caps.outline;
     preset.enable_contact_shadows &= caps.contact_shadows;
@@ -497,7 +502,10 @@ mod tests {
         assert!(preset.enable_contact_shadows);
         assert!(preset.enable_outline);
         assert!(preset.enable_logc_lut);
-        assert!(!preset.enable_hair_shadow);
+        assert!(
+            preset.enable_hair_shadow,
+            "MobileMedium keeps the master hair shadow switch for the proxy pass"
+        );
         assert!(!preset.enable_eyebrow_overlay);
         assert!(!preset.enable_character_posm);
 
