@@ -28,6 +28,10 @@ import super::common::ramp::{
     genshin_ramp_u, genshin_zone, genshin_ramp_row_v, blend_day_night,
     zzz_shading_id, zzz_ramp_u, zzz_ramp_row_v,
 };
+import super::common::sdf::{
+    face_sdf_project_xz, face_sdf_light_xz, face_sdf_sample_coords,
+    face_sdf_light_factor, face_sdf_shadow,
+};
 // View uniforms and the scene directional light list (group 0, Bevy built-in).
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
 
@@ -36,6 +40,7 @@ const GENSHIN_HAIR_SHININESS: f32 = 16.0;
 const GENSHIN_METAL_DIFFUSE_GAIN: f32 = 2.0;
 const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
 const ZZZ_HAIR_SHININESS: f32 = 16.0;
+const FACE_SDF_SOFTNESS: f32 = 0.1;
 
 struct AnimeMaterialUniform {
     material_kind: u32,
@@ -49,9 +54,19 @@ struct AnimeMaterialUniform {
     reserved: vec3<f32>,
 }
 
+// Facial lighting uniform (MAT-06): head world axes plus optional horizontal
+// light rotation. Bound independently at binding 13.
+struct AnimeFaceUniform {
+    face_forward: vec4<f32>,
+    face_right: vec4<f32>,
+    light_xz_rotation: f32,
+    reserved: vec3<f32>,
+}
+
 // Binding layout frozen by docs/architecture.md §3.3:
 // uniform 0, six texture2d slots at 1/3/5/7/9/11 (matcap_array at 11 is a
-// texture_2d_array) and six sampler slots at 2/4/6/8/10/12.
+// texture_2d_array) and six sampler slots at 2/4/6/8/10/12. Binding 13 is the
+// independent AnimeFaceUniform (MAT-06), unrelated to the texture budget.
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> material: AnimeMaterialUniform;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var base_color_sampler: sampler;
@@ -65,6 +80,7 @@ struct AnimeMaterialUniform {
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var ramp_lut_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var matcap_array_texture: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var matcap_array_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(13) var<uniform> face_uniform: AnimeFaceUniform;
 
 // Channel selector encoding matches `ChannelSwizzle::to_uniform`:
 // 0=R, 1=G, 2=B, 3=A, 4=One, 5=Zero. The single-channel selector comes from
@@ -99,6 +115,29 @@ fn genshin_fallback_tangent(normal: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(1.0, 0.0, 0.0);
     }
     return safe_normalize(candidate);
+}
+
+// Shared FaceSDF evaluation for both presets (`docs/asset_spec.md` §3.5).
+// Projects L onto XZ, rotates it by `light_xz_rotation`, flips U for
+// `dot(R, L) > 0`, samples the threshold from `packed_map_b` and returns the
+// soft shadow weight in [0, 1]. The threshold itself is never biased.
+fn anime_face_sdf_shadow(uv: vec2<f32>, light_dir: vec3<f32>) -> f32 {
+    let face_forward_xz = face_sdf_project_xz(
+        face_uniform.face_forward.xyz,
+        vec2<f32>(0.0, 1.0),
+    );
+    let face_right_xz = face_sdf_project_xz(
+        face_uniform.face_right.xyz,
+        vec2<f32>(1.0, 0.0),
+    );
+    let light_xz = face_sdf_light_xz(light_dir, face_uniform.light_xz_rotation);
+    let s = face_sdf_light_factor(face_forward_xz, light_xz);
+    let sdf_uv = face_sdf_sample_coords(uv, face_right_xz, light_xz);
+    let sdf_texel = apply_swizzle(
+        textureSample(packed_map_b_texture, packed_map_b_sampler, sdf_uv),
+        material.swizzle_packed_map_b,
+    );
+    return face_sdf_shadow(s, sdf_texel.r, FACE_SDF_SOFTNESS);
 }
 
 @if(PREPASS_PIPELINE)
@@ -152,10 +191,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let to_view = safe_normalize(view.world_position - in.world_position.xyz);
         let half_dir = safe_normalize(light_dir + to_view);
 
+        var face_shadow = 0.0;
+        @if(FACE_SDF_ENABLED) {
+            face_shadow = anime_face_sdf_shadow(uv, light_dir);
+        }
+
         let n_dot_l = dot(normal, light_dir);
         let n_dot_v = dot(normal, to_view);
         let n_dot_h = dot(normal, half_dir);
-        let lit_half = half_lambert(n_dot_l);
+        // Face SDF shadow weight drives the Ramp lookup; it is zero for
+        // non-face materials so their shading stays unchanged.
+        let lit_half = half_lambert(n_dot_l) * (1.0 - face_shadow);
 
         // 5x5 curve atlas row center sampling avoids bleeding between rows.
         let shading_id = zzz_shading_id(mix1.r);
@@ -236,14 +282,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let normal_sample = textureSample(normal_texture, normal_sampler, uv);
             color = color * (1.0 + 0.0 * normal_sample.b);
         }
-        @if(FACE_SDF_ENABLED) {
-            let face_threshold = textureSample(
-                packed_map_b_texture,
-                packed_map_b_sampler,
-                uv,
-            );
-            color = color * (1.0 + 0.0 * face_threshold.r);
-        }
     }
 
     @if(PRESET_GENSHIN) {
@@ -278,9 +316,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let to_view = safe_normalize(view.world_position - in.world_position.xyz);
         let half_dir = safe_normalize(light_dir + to_view);
 
-        // Half-Lambert * vertex color R * ILM.G drives the Ramp U coordinate.
+        var face_shadow = 0.0;
+        @if(FACE_SDF_ENABLED) {
+            face_shadow = anime_face_sdf_shadow(uv, light_dir);
+        }
+
+        // Half-Lambert * vertex color R * ILM.G drives the Ramp U coordinate;
+        // the FaceSDF shadow weight attenuates it for facial materials.
         let shadow_weight = half_lambert(dot(normal, light_dir)) *
-            saturate(vertex_color.r) * saturate(ilm.g);
+            saturate(vertex_color.r) * saturate(ilm.g) * (1.0 - face_shadow);
         let ramp_u = genshin_ramp_u(shadow_weight, material.ramp_shadow_range);
         let zone = genshin_zone(ilm.a);
         // Day and night rows are sampled independently to avoid row bleeding.
@@ -353,11 +397,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         @if(HAS_MATCAP_ARRAY) {
             let matcap_sample = textureSample(matcap_array_texture, matcap_array_sampler, uv, 0);
             color = color * matcap_sample.a;
-        }
-        @if(FACE_SDF_ENABLED) {
-            // Face SDF threshold texture is single-channel; full SDF shading
-            // lands in MAT-06 (neutral here).
-            color = color * packed_map_b.a;
         }
     }
 

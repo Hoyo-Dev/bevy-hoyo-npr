@@ -42,6 +42,8 @@ pub const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
 pub const ZZZ_HAIR_SHININESS: f32 = 16.0;
 /// ZZZ dielectric base reflectance used by `F0 = lerp(0.04, BaseColor, Metallic)`.
 pub const ZZZ_DIELECTRIC_F0: f32 = 0.04;
+/// Soft FaceSDF threshold transition width (matches `anime_material.wesl`).
+pub const FACE_SDF_SOFTNESS: f32 = 0.1;
 
 /// Clamp to `[0, 1]`.
 pub fn saturate(x: f32) -> f32 {
@@ -320,6 +322,22 @@ pub fn rotate_xz(dir_xz: [f32; 2], angle_rad: f32) -> [f32; 2] {
         dir_xz[0] * cos - dir_xz[1] * sin,
         dir_xz[0] * sin + dir_xz[1] * cos,
     ]
+}
+
+/// Horizontal-projected light direction in XZ (`[x, z]`) with optional XZ
+/// rotation, matching `common::sdf::face_sdf_light_xz`.
+///
+/// The Y component is ignored; degenerate horizontal input falls back to
+/// `+Z` before rotation.
+pub fn face_sdf_light_xz(light_dir: [f32; 3], light_xz_rotation: f32) -> [f32; 2] {
+    let len_sq = light_dir[0] * light_dir[0] + light_dir[2] * light_dir[2];
+    let projected = if len_sq <= 1e-12 || !len_sq.is_finite() {
+        [0.0, 1.0]
+    } else {
+        let len = len_sq.sqrt();
+        [light_dir[0] / len, light_dir[2] / len]
+    };
+    rotate_xz(projected, light_xz_rotation)
 }
 
 /// Face SDF sample UV with horizontal flip when `dot(R, L) > 0`.

@@ -15,7 +15,7 @@ use bevy::{
     shader::{ShaderDefVal, ShaderRef},
 };
 
-use crate::{AnimeDayNight, AnimeMaterialConfig, AnimePreset};
+use crate::{AnimeDayNight, AnimeFaceUniform, AnimeMaterialConfig, AnimePreset};
 
 use super::key::{AnimeMaterialKey, SHADER_DEF_TABLE, global_render_features};
 
@@ -189,6 +189,10 @@ impl Default for AnimeMaterialUniform {
 pub struct AnimeCharacterMaterial {
     #[uniform(0, AnimeMaterialUniform)]
     pub uniform: AnimeMaterialUniform,
+    /// Independent facial lighting uniform at binding 13 (MAT-06). It does
+    /// not consume any of the six texture or sampler slots (1..=12).
+    #[uniform(13, AnimeFaceUniform)]
+    pub face_uniform: AnimeFaceUniform,
     #[texture(1)]
     #[sampler(2)]
     pub base_color: Handle<Image>,
@@ -235,6 +239,7 @@ impl AnimeCharacterMaterial {
         let uniform = AnimeMaterialUniform::from_config(&config, key.bits());
         Self {
             uniform,
+            face_uniform: AnimeFaceUniform::default(),
             base_color,
             normal,
             packed_map_a,
@@ -352,6 +357,10 @@ impl Plugin for AnimeMaterialPlugin {
         app.init_resource::<AnimeDayNight>();
         app.add_systems(Update, sync_day_night_weight);
         app.add_plugins(MaterialPlugin::<AnimeCharacterMaterial>::default());
+        // `AnimeCharacterPlugin` composes the rig-sync plugin through the
+        // material plugin for now; `AnimeRigSyncPlugin` is safe to add again
+        // once the composition root wires it directly.
+        app.add_plugins(crate::AnimeRigSyncPlugin);
     }
 }
 
