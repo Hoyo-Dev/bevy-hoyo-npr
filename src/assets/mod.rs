@@ -1,11 +1,13 @@
 //! Asset loading, conversion and runtime validation (`src/assets/`).
 //!
-//! This module currently exposes the frozen `MAT-07` runtime texture
-//! diagnostic surface ([`diagnostics`]). `MAT-02` adds glTF/manifest conversion
-//! in `gltf.rs`/`manifest.rs`, `OUT-01` adds `smooth_normals.rs`, and both mount
-//! [`AnimeAssetDiagnosticsPlugin`] / [`validate_material_textures`] from the
-//! asset pipeline.
+//! `MAT-07` provides the frozen runtime texture diagnostic surface
+//! ([`diagnostics`]); `MAT-02` adds glTF/manifest conversion in
+//! [`gltf`]/[`manifest`] and mounts [`AnimeAssetPlugin`].
 
 pub mod diagnostics;
+pub mod gltf;
+pub mod manifest;
 
 pub use diagnostics::*;
+pub use gltf::*;
+pub use manifest::*;

@@ -1,14 +1,42 @@
 use bevy::prelude::*;
 
-use crate::components::{AnimeEyebrowOverlay, AnimeHairPart, AnimeOutline, AnimeOutlineSettings};
+use crate::assets::AnimeAssetPlugin;
+use crate::components::{
+    AnimeEyebrowOverlay, AnimeHairPart, AnimeHairShadowProxy, AnimeHeadBoneTag,
+    AnimeMaterialPreset, AnimeOutline, AnimeOutlineSettings, HeadDirectionTracker,
+};
+use crate::config::{
+    AnimeMaterialConfig, AnimeMaterialKind, AnimeOutlineWeightChannel, ChannelSwizzle,
+    PackedMapBRole, SwizzleChannel,
+};
 use crate::material::AnimeMaterialPlugin;
 use crate::preset::{AnimePreset, AnimePresetKey};
 
-// Mark optional dependencies as used until their integrations land in MAT-02/TOOL-03.
+// Mark optional dependencies as used until their integrations land in TOOL-03.
 #[cfg(feature = "dev")]
 use bevy_inspector_egui as _;
-#[cfg(feature = "skein")]
-use bevy_skein as _;
+
+/// Registers the Reflect surface required by manifest/extras conversion and
+/// `bevy_skein` component instantiation.
+pub(crate) fn register_anime_types(app: &mut App) {
+    app.register_type::<AnimePreset>()
+        .register_type::<AnimePresetKey>()
+        .register_type::<AnimeOutline>()
+        .register_type::<AnimeEyebrowOverlay>()
+        .register_type::<AnimeHairPart>()
+        .register_type::<AnimeHairShadowProxy>()
+        .register_type::<AnimeHeadBoneTag>()
+        .register_type::<HeadDirectionTracker>()
+        .register_type::<AnimeOutlineSettings>()
+        .register_type::<AnimeOutlineWeightChannel>()
+        .register_type::<AnimeMaterialPreset>()
+        .register_type::<AnimeMaterialConfig>()
+        .register_type::<ChannelSwizzle>()
+        .register_type::<SwizzleChannel>()
+        .register_type::<PackedMapBRole>()
+        .register_type::<AnimeMaterialKind>()
+        .register_type::<[f32; 3]>();
+}
 
 /// Main plugin for the unified Genshin Classic / ZZZ Hybrid PBR NPR character renderer.
 #[derive(Default)]
@@ -16,12 +44,8 @@ pub struct AnimeCharacterPlugin;
 
 impl Plugin for AnimeCharacterPlugin {
     fn build(&self, app: &mut App) {
-        app.register_type::<AnimePreset>()
-            .register_type::<AnimePresetKey>()
-            .register_type::<AnimeOutline>()
-            .register_type::<AnimeEyebrowOverlay>()
-            .register_type::<AnimeHairPart>()
-            .register_type::<AnimeOutlineSettings>();
+        register_anime_types(app);
+        app.add_plugins(AnimeAssetPlugin);
 
         if app.world().contains_resource::<AssetServer>() {
             app.add_plugins(AnimeMaterialPlugin);
