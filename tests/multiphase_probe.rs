@@ -520,7 +520,9 @@ fn multiphase_types_and_render_sets_construct_and_register_without_window() {
         "PrepassHairMask"
     );
 
-    let probe = MultiphaseProbe::default();
+    fn assert_default<T: Default>() {}
+    assert_default::<MultiphaseProbe>();
+    let probe = MultiphaseProbe;
     assert_eq!(format!("{probe:?}"), "MultiphaseProbe");
 
     let mut app = App::new();

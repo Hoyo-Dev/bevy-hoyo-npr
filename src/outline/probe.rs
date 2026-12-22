@@ -316,6 +316,7 @@ fn extract_multiphase_probe_entities(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn extract_multiphase_probe_phases(
     mut phases: ResMut<ViewBinnedRenderPhases<MultiphaseProbePhase>>,
     mut queued_entities: ResMut<QueuedProbeEntities>,
