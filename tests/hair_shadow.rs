@@ -281,8 +281,10 @@ fn new_hair_offscreen(
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
 
-    let mut camera_preset = AnimeCameraPreset::default();
-    camera_preset.enable_hair_shadow = camera_hair_shadow;
+    let camera_preset = AnimeCameraPreset {
+        enable_hair_shadow: camera_hair_shadow,
+        ..Default::default()
+    };
     app.world_mut().spawn((
         Camera3d::default(),
         Camera {

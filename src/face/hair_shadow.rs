@@ -426,8 +426,13 @@ struct QueuedHairShadowProxyEntities(HashMap<RetainedViewEntity, MainEntityHashS
 
 struct HairMaskTarget {
     size: UVec2,
+    /// Final mask texture bound into the shared view bind group.
     texture: Texture,
     view: TextureView,
+    /// Scratch color target for the mask render pass. Rendering into the
+    /// bound texture would conflict with its sampled usage in the same pass.
+    scratch_texture: Texture,
+    scratch_view: TextureView,
     sampler: Sampler,
 }
 
@@ -765,21 +770,33 @@ fn prepare_hair_mask_targets(
             continue;
         }
         if hair_mask_target_requires_rebuild(previous_size, size, true) {
+            let extent = Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            };
             let texture = render_device.create_texture(&TextureDescriptor {
                 label: Some("hair_mask_r8_texture"),
-                size: Extent3d {
-                    width: size.x,
-                    height: size.y,
-                    depth_or_array_layers: 1,
-                },
+                size: extent,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: HAIR_MASK_FORMAT,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let view_tex = texture.create_view(&Default::default());
+            let scratch_texture = render_device.create_texture(&TextureDescriptor {
+                label: Some("hair_mask_r8_scratch_texture"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: HAIR_MASK_FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let scratch_view = scratch_texture.create_view(&Default::default());
             let sampler = render_device.create_sampler(&SamplerDescriptor {
                 label: Some("hair_mask_sampler"),
                 address_mode_u: AddressMode::ClampToEdge,
@@ -795,6 +812,8 @@ fn prepare_hair_mask_targets(
                     size,
                     texture,
                     view: view_tex,
+                    scratch_texture,
+                    scratch_view,
                     sampler,
                 },
             );
@@ -1071,29 +1090,44 @@ fn hair_mask_pass(
         return;
     }
 
-    let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-        label: Some("hair_mask_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: &target.view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Clear(Default::default()),
-                store: StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    {
+        let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("hair_mask_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &target.scratch_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Default::default()),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
 
-    if let Some(viewport) = camera.viewport.as_ref() {
-        render_pass.set_camera_viewport(viewport);
+        if let Some(viewport) = camera.viewport.as_ref() {
+            render_pass.set_camera_viewport(viewport);
+        }
+        if let Err(err) = mask_phase.render(&mut render_pass, world, view_entity) {
+            error!("Error encountered while rendering the hair mask phase: {err:?}");
+        }
     }
-    if let Err(err) = mask_phase.render(&mut render_pass, world, view_entity) {
-        error!("Error encountered while rendering the hair mask phase: {err:?}");
-    }
+
+    // Copy the scratch mask into the sampled view-transmission texture; the
+    // bound mask texture cannot be a render attachment in the same pass that
+    // binds it as a sampled resource.
+    ctx.command_encoder().copy_texture_to_texture(
+        target.scratch_texture.as_image_copy(),
+        target.texture.as_image_copy(),
+        Extent3d {
+            width: target.size.x,
+            height: target.size.y,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 fn hair_shadow_proxy_pass(
