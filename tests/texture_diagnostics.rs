@@ -1413,6 +1413,8 @@ fn parse_material_config(value: &JsonValue) -> AnimeMaterialConfig {
         hair_shininess: 16.0,
         face_shadow_day_tint: None,
         face_shadow_night_tint: None,
+        alpha_mode: bevy_hoyo_npr::AnimeAlphaMode::Opaque,
+        alpha_multiplier: 1.0,
     }
 }
 

@@ -436,6 +436,28 @@ fn outline_palette_srgb_contract_helpers_decode_without_changing_gpu_path() {
     assert!(expected_scaled[1] < srgb[1]);
 }
 
+#[test]
+fn outline_color_helper_sets_constant_five_zone_palette_for_zzz() {
+    let linear = [0.25_f32, 0.5, 0.75];
+    let material = AnimeCharacterMaterial::new(
+        AnimePreset::ZzzHybridPbr,
+        AnimeMaterialConfig::default(),
+        Default::default(),
+        None,
+        None,
+        None,
+        Default::default(),
+        None,
+    );
+    assert!(material.outline_palette.is_none());
+    let fixed = material.clone().with_outline_color(linear);
+    assert_eq!(fixed.outline_palette, Some([linear; 5]));
+    assert_eq!(fixed.key(), material.key());
+
+    let cleared = fixed.with_outline_palette(None);
+    assert!(cleared.outline_palette.is_none());
+}
+
 fn matches_rgb(pixel: [u8; 4], expected: [u8; 3], tolerance: u8) -> bool {
     (0..3).all(|channel| pixel[channel].abs_diff(expected[channel]) <= tolerance)
 }
@@ -918,5 +940,80 @@ fn offscreen_zzz_outline_matches_dynamic_hsv_darkening() {
         "ZZZ metallic lit outline value must be darker than non-metal"
     );
 
+    assert_no_fatal_errors(&captured_errors);
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn offscreen_zzz_outline_supports_with_outline_color_override() {
+    let captured_errors = ErrorLogCapture::default();
+    let subscriber = bevy::log::tracing_subscriber::registry().with(captured_errors.clone());
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+
+    let mut offscreen = new_outline_styled_offscreen(256, 256);
+    let custom_linear = [0.75_f32, 0.2, 0.35];
+    // Keep `offscreen` mutable for `save_and_check`.
+    let settings = AnimeOutlineSettings {
+        width: 4.0,
+        ..AnimeOutlineSettings::default()
+    };
+    {
+        let world = offscreen.app.world_mut();
+        let material = add_character_material(
+            world,
+            AnimePreset::ZzzHybridPbr,
+            AnimeMaterialKind::Body,
+            [204, 128, 77, 255],
+            [255, 0, 255, 255],
+        );
+        let material = world
+            .resource_mut::<Assets<AnimeCharacterMaterial>>()
+            .get_mut(&material)
+            .expect("material just inserted")
+            .clone()
+            .with_outline_color(custom_linear);
+        let material = world
+            .resource_mut::<Assets<AnimeCharacterMaterial>>()
+            .add(material);
+        spawn_outlined_sphere(
+            world,
+            Vec3::ZERO,
+            0.6,
+            [1.0, 1.0, 1.0, 1.0],
+            material,
+            settings,
+        );
+        world.spawn((
+            DirectionalLight {
+                illuminance: 10_000.0,
+                ..DirectionalLight::default()
+            },
+            Transform::from_xyz(5.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+    let image = save_and_check(&mut offscreen, "outline_styled_zzz_fixed_color.png");
+    let expected = linear_rgb_to_srgb_bytes(custom_linear);
+    let dynamic_lit = linear_rgb_to_srgb_bytes(zzz_outline_color(
+        [
+            srgb_byte_to_linear(204),
+            srgb_byte_to_linear(128),
+            srgb_byte_to_linear(77),
+        ],
+        0.0,
+        1.0,
+    ));
+    let fixed_count = count_matching_pixels(&image, PixelRegion::full(256, 256), expected, 18);
+    let dynamic_count = count_matching_pixels(&image, PixelRegion::full(256, 256), dynamic_lit, 12);
+    println!(
+        "[outline_styled] zzz fixed outline expected={expected:?} matched={fixed_count} dynamic={dynamic_lit:?} dynamic_count={dynamic_count}"
+    );
+    assert!(
+        fixed_count > 8,
+        "ZZZ with_outline_color must draw exact fixed outline pixels, got {fixed_count}"
+    );
+    assert_eq!(
+        dynamic_count, 0,
+        "ZZZ fixed outline override must not output dynamic HSV color {dynamic_lit:?}"
+    );
     assert_no_fatal_errors(&captured_errors);
 }

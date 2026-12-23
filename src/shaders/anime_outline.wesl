@@ -52,7 +52,7 @@ const ZZZ_OUTLINE_LIT_FACTOR: f32 = 0.3;
 // Mirrors the `AnimeMaterialUniform` layout from `anime_material.wesl` so the
 // same material bind group layout can be reused (group = MATERIAL_BIND_GROUP).
 // Must stay layout-identical to `AnimeMaterialUniform` in
-// `anime_material.wesl` (144 bytes) so bindless storage-array stride matches
+// `anime_material.wesl` (160 bytes) so bindless storage-array stride matches
 // `bevy_hoyo_npr::AnimeMaterialUniform`. The outline shader only reads the
 // leading fields, but trailing fields participate in the array stride.
 struct AnimeMaterialUniform {
@@ -68,6 +68,8 @@ struct AnimeMaterialUniform {
     hair_shininess: f32,
     face_shadow_day: vec4<f32>,
     face_shadow_night: vec4<f32>,
+    alpha_cutoff: f32,
+    alpha_multiplier: f32,
 }
 
 @if(BINDLESS) {
@@ -492,6 +494,12 @@ fn fragment(in: OutlineOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(genshin_outline_color(packed_map_a.a), 1.0);
     }
     @if(PRESET_ZZZ) {
+        // Optional per-material fixed outline color override (`options.y == 1`).
+        // `outline_palette` is Linear RGB and forwarded unchanged. Without an
+        // override, keep the dynamic HSV darkening formula unchanged.
+        if (outline.options.y == 1u) {
+            return vec4<f32>(outline.palette0.rgb, 1.0);
+        }
         let normal = safe_normalize(in.world_normal);
         let light_dir = outline_light_direction();
         let n_dot_l = dot(normal, light_dir);

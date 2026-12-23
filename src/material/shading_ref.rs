@@ -908,6 +908,75 @@ pub struct ZzzPixelOutput {
     pub hair_highlight: f32,
 }
 
+/// Decode a sampled linear normal-map RGB into a tangent-space normal.
+///
+/// Matches `zzz_apply_normal_map` in `anime_material.wesl`: `xy * 2 - 1`,
+/// reconstruct `z = sqrt(max(1 - x² - y², 0))`, and treat near-neutral
+/// components (`|xy| < 0.01`, including `[128,128,255]`) as exactly zero so
+/// flat normal maps preserve the existing ZZZ baseline pixel-identically.
+pub fn zzz_decode_normal_sample(sample_rgb: [f32; 3]) -> [f32; 3] {
+    let mut x = sample_rgb[0] * 2.0 - 1.0;
+    let mut y = sample_rgb[1] * 2.0 - 1.0;
+    if x.abs() < 0.01 {
+        x = 0.0;
+    }
+    if y.abs() < 0.01 {
+        y = 0.0;
+    }
+    let z = (1.0 - (x * x + y * y)).max(0.0).sqrt();
+    safe_normalize([x, y, z])
+}
+
+/// Apply ZZZ tangent-space normal mapping using the vertex normal/tangent.
+///
+/// Mirrors `zzz_apply_normal_map` in `anime_material.wesl`: Gram-Schmidt TBN
+/// with `tangent.w` handedness and a deterministic fallback tangent when the
+/// mesh has no usable tangent attribute.
+pub fn zzz_apply_normal_map(
+    world_normal: [f32; 3],
+    world_tangent: [f32; 3],
+    tangent_w: f32,
+    normal_sample: [f32; 3],
+) -> [f32; 3] {
+    let decoded_probe_x = normal_sample[0] * 2.0 - 1.0;
+    let decoded_probe_y = normal_sample[1] * 2.0 - 1.0;
+    if decoded_probe_x.abs() < 0.01 && decoded_probe_y.abs() < 0.01 {
+        return safe_normalize(world_normal);
+    }
+    let n = safe_normalize(world_normal);
+    let mut w_sign = if tangent_w >= 0.0 { 1.0 } else { -1.0 };
+    let mut tangent = world_tangent;
+    let dot_nt = dot3(n, tangent);
+    let orthogonal = [
+        tangent[0] - n[0] * dot_nt,
+        tangent[1] - n[1] * dot_nt,
+        tangent[2] - n[2] * dot_nt,
+    ];
+    if dot3(orthogonal, orthogonal) < 1e-8 {
+        tangent = fallback_tangent(n);
+        w_sign = 1.0;
+    } else {
+        tangent = safe_normalize(orthogonal);
+    }
+    let cross = [
+        n[1] * tangent[2] - n[2] * tangent[1],
+        n[2] * tangent[0] - n[0] * tangent[2],
+        n[0] * tangent[1] - n[1] * tangent[0],
+    ];
+    let bitangent = [cross[0] * w_sign, cross[1] * w_sign, cross[2] * w_sign];
+    let local = zzz_decode_normal_sample(normal_sample);
+    let perturbed = safe_normalize([
+        tangent[0] * local[0] + bitangent[0] * local[1] + n[0] * local[2],
+        tangent[1] * local[0] + bitangent[1] * local[1] + n[1] * local[2],
+        tangent[2] * local[0] + bitangent[2] * local[1] + n[2] * local[2],
+    ]);
+    if dot3(perturbed, perturbed) > 0.5 {
+        perturbed
+    } else {
+        n
+    }
+}
+
 fn fallback_tangent(normal: [f32; 3]) -> [f32; 3] {
     let candidate = [
         normal[1] * 0.0 - normal[2] * 1.0,
@@ -2536,6 +2605,58 @@ mod tests {
             ],
             1e-6,
             "zzz tinted diffuse",
+        );
+    }
+
+    #[test]
+    fn zzz_normal_map_neutral_is_identity_and_tilt_changes_shading() {
+        let neutral_sample = [128.0 / 255.0, 128.0 / 255.0, 1.0];
+        assert_eq!(
+            zzz_decode_normal_sample(neutral_sample),
+            [0.0, 0.0, 1.0],
+            "[128,128,255] must decode exactly to (0,0,1)"
+        );
+        let tangent = [1.0, 0.0, 0.0];
+        let normal = [0.0, 0.0, 1.0];
+        assert_eq!(
+            zzz_apply_normal_map(normal, tangent, 1.0, neutral_sample),
+            [0.0, 0.0, 1.0],
+            "neutral normal map must keep the vertex normal unchanged"
+        );
+        // Missing tangents fall back safely to a deterministic TBN.
+        let fallback = zzz_apply_normal_map(normal, [0.0, 0.0, 0.0], 1.0, [0.75, 0.5, 0.8]);
+        assert!(
+            (fallback[0].powi(2) + fallback[1].powi(2) + fallback[2].powi(2) - 1.0).abs() < 1e-4
+        );
+
+        // A tilted map (x > 0) bends the normal and changes ZZZ shading under
+        // side lighting relative to the untilted normal.
+        let tilted_sample = [0.8, 0.5, 0.8];
+        let tilted = zzz_apply_normal_map(normal, tangent, 1.0, tilted_sample);
+        assert!(
+            tilted[0] > 0.3,
+            "tilted map must bend normal toward +X: {tilted:?}"
+        );
+
+        let make_input = |n: [f32; 3]| ZzzPixelInput {
+            material_kind: 2,
+            normal: n,
+            tangent,
+            light_dir: safe_normalize([1.0, 0.0, 0.2]),
+            view_dir: [0.0, 0.0, 1.0],
+            packed_map_a: [0.1, 0.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let old = eval_zzz_pixel(&make_input(normal));
+        let mapped = eval_zzz_pixel(&make_input(tilted));
+        let delta = (0..3)
+            .map(|c| (old.color[c] - mapped.color[c]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            delta > 0.05,
+            "tilted normal map must visibly change ZZZ shading: old={:?} mapped={:?}",
+            old.color,
+            mapped.color
         );
     }
 }

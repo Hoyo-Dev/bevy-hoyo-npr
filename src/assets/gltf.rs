@@ -12,8 +12,8 @@ use bevy::mesh::{MeshCompressionArgs, MeshVertexAttribute, VertexFormat};
 use bevy::prelude::*;
 
 use crate::{
-    AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKind, AnimePreset, AnimeTextureSlot,
-    PackedMapBRole, validate_material_config,
+    AnimeAlphaMode, AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKind, AnimePreset,
+    AnimeTextureSlot, PackedMapBRole, validate_material_config,
 };
 
 use super::diagnostics::{
@@ -67,6 +67,9 @@ pub struct GltfMaterialRecord {
     pub has_hoyo_npr: bool,
     /// glTF material `doubleSided` flag (`false` when omitted).
     pub double_sided: bool,
+    /// Parsed glTF `alphaMode` / `alphaCutoff` (`OPAQUE` when omitted,
+    /// `MASK` uses `alphaCutoff` default `0.5`).
+    pub alpha_mode: AnimeAlphaMode,
 }
 
 /// Scanned glTF document (materials plus collected diagnostics).
@@ -327,12 +330,57 @@ pub fn parse_gltf_document(json: &str, asset: &str) -> Result<GltfDocument, Vec<
                             }
                         },
                     };
+                    let alpha_cutoff = match material_value.get("alphaCutoff") {
+                        None => AnimeAlphaMode::DEFAULT_CUTOFF,
+                        Some(value) => match value.as_f64() {
+                            Some(number) if number.is_finite() && (number as f32).is_finite() => {
+                                number as f32
+                            }
+                            _ => {
+                                diagnostics.push(invalid_config(
+                                    asset,
+                                    Some(&material_label),
+                                    format!(
+                                        "materials[{index}].alphaCutoff must be a finite number"
+                                    ),
+                                ));
+                                AnimeAlphaMode::DEFAULT_CUTOFF
+                            }
+                        },
+                    };
+                    let alpha_mode = match material_value.get("alphaMode") {
+                        None => AnimeAlphaMode::Opaque,
+                        Some(JsonValue::Str(mode)) => match mode.as_str() {
+                            "OPAQUE" => AnimeAlphaMode::Opaque,
+                            "MASK" => AnimeAlphaMode::Mask(alpha_cutoff),
+                            "BLEND" => AnimeAlphaMode::Blend,
+                            other => {
+                                diagnostics.push(invalid_config(
+                                    asset,
+                                    Some(&material_label),
+                                    format!(
+                                        "materials[{index}].alphaMode has unknown value `{other}`; expected OPAQUE, MASK or BLEND"
+                                    ),
+                                ));
+                                AnimeAlphaMode::Opaque
+                            }
+                        },
+                        Some(_) => {
+                            diagnostics.push(invalid_config(
+                                asset,
+                                Some(&material_label),
+                                format!("materials[{index}].alphaMode must be a string"),
+                            ));
+                            AnimeAlphaMode::Opaque
+                        }
+                    };
                     materials.push(GltfMaterialRecord {
                         index,
                         name: name.unwrap_or(material_label),
                         hoyo_npr,
                         has_hoyo_npr,
                         double_sided,
+                        alpha_mode,
                     });
                 }
             }
@@ -485,6 +533,7 @@ fn build_manifest_material<F>(
     manifest_asset: &str,
     entry: &GoldenMaterialEntry,
     double_sided: bool,
+    gltf_alpha_mode: AnimeAlphaMode,
     diagnostics: &mut Vec<AssetDiagnostic>,
     resolve: &mut F,
 ) -> AnimeCharacterMaterial
@@ -586,9 +635,13 @@ where
         push_unique(diagnostics, diagnostic);
     }
 
+    let mut config = entry.config.clone();
+    if gltf_alpha_mode != AnimeAlphaMode::Opaque {
+        config.alpha_mode = gltf_alpha_mode;
+    }
     AnimeCharacterMaterial::new(
         entry.preset,
-        entry.config.clone(),
+        config,
         base_color,
         normal,
         packed_map_a,
@@ -618,9 +671,13 @@ fn build_extras_only_material(
         material_id,
         diagnostics,
     );
+    let mut config = extras.config.clone();
+    if record.alpha_mode != AnimeAlphaMode::Opaque {
+        config.alpha_mode = record.alpha_mode;
+    }
     AnimeCharacterMaterial::new(
         extras.preset,
-        extras.config.clone(),
+        config,
         Handle::default(),
         None,
         None,
@@ -674,16 +731,20 @@ where
                     "glTF extras.hoyo_npr conflicts with manifest material; manifest takes priority"
                 );
             }
-            let double_sided = gltf
+            let gltf_record = gltf
                 .materials
                 .iter()
-                .find(|record| record.name == entry.source_material)
-                .is_some_and(|record| record.double_sided);
+                .find(|record| record.name == entry.source_material);
+            let double_sided = gltf_record.is_some_and(|record| record.double_sided);
+            let gltf_alpha_mode = gltf_record
+                .map(|record| record.alpha_mode)
+                .unwrap_or(AnimeAlphaMode::Opaque);
             let material = build_manifest_material(
                 manifest,
                 manifest_asset,
                 entry,
                 double_sided,
+                gltf_alpha_mode,
                 &mut result.diagnostics,
                 &mut resolve,
             );

@@ -314,6 +314,61 @@ impl AnimeTextureSlot {
     ];
 }
 
+/// Alpha handling mode for [`AnimeCharacterMaterial`](crate::AnimeCharacterMaterial).
+///
+/// `Opaque` (default) keeps the historical `AlphaMode::Opaque` / alpha `1.0`
+/// behavior pixel-identical. `Mask(cutoff)` enables `MAY_DISCARD` and discards
+/// fragments whose `base_color.a * alpha_multiplier < cutoff` in both prepass
+/// and main pass. `Blend` keeps the material in the transparent queue and
+/// outputs `base_color.a * alpha_multiplier` as fragment alpha.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Clone)]
+pub enum AnimeAlphaMode {
+    #[default]
+    Opaque,
+    Mask(f32),
+    Blend,
+}
+
+impl AnimeAlphaMode {
+    /// Default alpha cutoff used by [`Self::Mask`] and glTF `alphaCutoff`.
+    pub const DEFAULT_CUTOFF: f32 = 0.5;
+
+    /// Canonical string form (`"Opaque"`, `"Mask"`, or `"Blend"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Opaque => "Opaque",
+            Self::Mask(_) => "Mask",
+            Self::Blend => "Blend",
+        }
+    }
+
+    /// Parse a canonical alpha mode string; `"Mask"` uses
+    /// [`Self::DEFAULT_CUTOFF`].
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "Opaque" => Some(Self::Opaque),
+            "Mask" => Some(Self::Mask(Self::DEFAULT_CUTOFF)),
+            "Blend" => Some(Self::Blend),
+            _ => None,
+        }
+    }
+
+    /// Effective cutoff (only meaningful for [`Self::Mask`]; defaults to
+    /// [`Self::DEFAULT_CUTOFF`] for other modes).
+    pub fn cutoff(self) -> f32 {
+        match self {
+            Self::Mask(cutoff) if cutoff.is_finite() => cutoff,
+            _ => Self::DEFAULT_CUTOFF,
+        }
+    }
+
+    /// Whether this mode enables the `MAY_DISCARD` shader branch.
+    pub const fn uses_mask_discard(self) -> bool {
+        matches!(self, Self::Mask(_))
+    }
+}
+
 /// Outline vertex-color weight channel selector.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
 #[reflect(Clone)]
@@ -418,6 +473,13 @@ pub struct AnimeMaterialConfig {
     /// `Cold Shadow Color`, e.g. `[0.9118, 0.7844, 0.7844]`). Default `None`
     /// keeps the `ramp_lut` Face path unchanged.
     pub face_shadow_night_tint: Option<[f32; 3]>,
+    /// Fragment alpha handling mode. Default [`AnimeAlphaMode::Opaque`] keeps
+    /// existing materials pixel-identical.
+    pub alpha_mode: AnimeAlphaMode,
+    /// Material-level alpha multiplier applied to `base_color.a` for `Mask`
+    /// and `Blend` modes (default `1.0`). Values `<= 0` or non-finite fall back
+    /// to `1.0` in the uniform.
+    pub alpha_multiplier: f32,
 }
 
 impl AnimeMaterialConfig {
@@ -448,6 +510,8 @@ impl Default for AnimeMaterialConfig {
             hair_shininess: 16.0,
             face_shadow_day_tint: None,
             face_shadow_night_tint: None,
+            alpha_mode: AnimeAlphaMode::Opaque,
+            alpha_multiplier: 1.0,
         }
     }
 }
@@ -457,6 +521,16 @@ impl Default for AnimeMaterialConfig {
 /// `weight = 0.0` selects the day Ramp rows (0..=4), `weight = 1.0` selects
 /// the night rows (5..=9). The value is clamped to `[0, 1]` before sampling
 /// (see `docs/architecture.md` §4).
+///
+/// # Scope in `ZzzHybridPbr`
+///
+/// The ZZZ `256×25` 5×5 Ramp atlas contains only a single set of curve rows;
+/// it has no independent night rows. In `ZzzHybridPbr`, `AnimeDayNight`
+/// therefore drives the optional `Face` `face_shadow_day_tint` /
+/// `face_shadow_night_tint` interpolation (and the face external shadow tint),
+/// while `Body`/`Hair`/`Metal` shading is intentionally unaffected. Global
+/// night grading for ZZZ should be applied through `LogcLutPass` or by
+/// switching/swapping the Ramp LUT texture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, Resource)]
 #[reflect(Clone, Resource)]
 pub struct AnimeDayNight {
@@ -1030,6 +1104,34 @@ mod tests {
         assert_eq!(config.hair_shininess, 16.0);
         assert_eq!(config.face_shadow_day_tint, None);
         assert_eq!(config.face_shadow_night_tint, None);
+        assert_eq!(config.alpha_mode, AnimeAlphaMode::Opaque);
+        assert_eq!(config.alpha_multiplier, 1.0);
+    }
+
+    #[test]
+    fn anime_alpha_mode_helpers_and_strings() {
+        assert_eq!(AnimeAlphaMode::default(), AnimeAlphaMode::Opaque);
+        assert_eq!(
+            AnimeAlphaMode::parse("Opaque"),
+            Some(AnimeAlphaMode::Opaque)
+        );
+        assert_eq!(AnimeAlphaMode::parse("Blend"), Some(AnimeAlphaMode::Blend));
+        assert_eq!(
+            AnimeAlphaMode::parse("Mask"),
+            Some(AnimeAlphaMode::Mask(0.5))
+        );
+        assert_eq!(AnimeAlphaMode::parse("mask"), None);
+        assert_eq!(AnimeAlphaMode::Opaque.as_str(), "Opaque");
+        assert_eq!(AnimeAlphaMode::Mask(0.3).as_str(), "Mask");
+        assert_eq!(AnimeAlphaMode::Blend.as_str(), "Blend");
+        assert!(AnimeAlphaMode::Mask(0.3).uses_mask_discard());
+        assert!(!AnimeAlphaMode::Opaque.uses_mask_discard());
+        assert!(!AnimeAlphaMode::Blend.uses_mask_discard());
+        assert_eq!(AnimeAlphaMode::Mask(0.3).cutoff(), 0.3);
+        assert_eq!(
+            AnimeAlphaMode::Mask(f32::NAN).cutoff(),
+            AnimeAlphaMode::DEFAULT_CUTOFF
+        );
     }
 
     /// Deterministic zero-dependency encoding used to verify that every
@@ -1048,8 +1150,13 @@ mod tests {
             ),
             None => "none".to_string(),
         };
+        let encode_alpha_mode = match config.alpha_mode {
+            AnimeAlphaMode::Opaque => "Opaque".to_string(),
+            AnimeAlphaMode::Blend => "Blend".to_string(),
+            AnimeAlphaMode::Mask(cutoff) => format!("Mask:{}", cutoff.to_bits()),
+        };
         format!(
-            "{swizzle_a};{swizzle_b};{};{};{},{},{};{};{},{},{};{};{};{};{};{}",
+            "{swizzle_a};{swizzle_b};{};{};{},{},{};{};{},{},{};{};{};{};{};{};{};{}",
             config.packed_map_b_role.as_str(),
             config.material_kind.as_str(),
             config.specular_color[0].to_bits(),
@@ -1064,6 +1171,8 @@ mod tests {
             config.hair_shininess.to_bits(),
             encode_opt_rgb(config.face_shadow_day_tint),
             encode_opt_rgb(config.face_shadow_night_tint),
+            encode_alpha_mode,
+            config.alpha_multiplier.to_bits(),
         )
     }
 
@@ -1073,7 +1182,7 @@ mod tests {
         }
 
         let parts: Vec<&str> = encoded.split(';').collect();
-        assert_eq!(parts.len(), 12);
+        assert_eq!(parts.len(), 14);
         let swizzle = |value: &str| {
             let channels: Vec<&str> = value.split(',').collect();
             assert_eq!(channels.len(), 4);
@@ -1109,6 +1218,12 @@ mod tests {
             hair_shininess: decode_f32(parts[9]),
             face_shadow_day_tint: opt_rgb(parts[10]),
             face_shadow_night_tint: opt_rgb(parts[11]),
+            alpha_mode: if let Some(bits) = parts[12].strip_prefix("Mask:") {
+                AnimeAlphaMode::Mask(decode_f32(bits))
+            } else {
+                AnimeAlphaMode::parse(parts[12]).expect("valid alpha mode")
+            },
+            alpha_multiplier: decode_f32(parts[13]),
         }
     }
 
@@ -1141,6 +1256,8 @@ mod tests {
             hair_shininess: 5.4,
             face_shadow_day_tint: Some([0.9765, 0.8027, 0.8027]),
             face_shadow_night_tint: Some([0.9118, 0.7844, 0.7844]),
+            alpha_mode: AnimeAlphaMode::Mask(0.35),
+            alpha_multiplier: 0.35,
         };
         let encoded = encode_config(&custom);
         let decoded = decode_config(&encoded);
@@ -1176,9 +1293,11 @@ mod tests {
                 "hair_shininess",
                 "face_shadow_day_tint",
                 "face_shadow_night_tint",
+                "alpha_mode",
+                "alpha_multiplier",
             ]
         );
-        assert_eq!(struct_ref.field_len(), 12);
+        assert_eq!(struct_ref.field_len(), 14);
 
         let cloned: AnimeMaterialConfig = reflected
             .reflect_clone()

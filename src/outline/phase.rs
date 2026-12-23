@@ -442,19 +442,16 @@ impl SpecializedMeshPipeline for AnimeOutlinePipeline {
                 .position(|attribute_id| *attribute_id == target_id)
                 && let Some(source_attribute) = layout.0.layout().attributes.get(index)
             {
-                let next_location = descriptor
-                    .vertex
-                    .buffers
-                    .iter()
-                    .flat_map(|buffer| buffer.attributes.iter())
-                    .map(|attribute| attribute.shader_location)
-                    .max()
-                    .map_or(8, |location| location + 1);
+                // `OutlineVertex.smooth_normal` is declared at the fixed
+                // shader location 8 (after MeshPipeline's 0..=7 attributes),
+                // independent of whether optional skinning/tangent/color
+                // attributes are present on this mesh.
+                let smooth_normal_shader_location = 8;
                 if let Some(buffer) = descriptor.vertex.buffers.last_mut() {
                     buffer.attributes.push(VertexAttribute {
                         format: source_attribute.format,
                         offset: source_attribute.offset,
-                        shader_location: next_location,
+                        shader_location: smooth_normal_shader_location,
                     });
                     descriptor
                         .vertex

@@ -49,7 +49,7 @@ use bevy::{
     render::{
         RenderPlugin,
         batching::NoAutomaticBatching,
-        render_resource::{TextureFormat, TextureUsages},
+        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
         renderer::RenderAdapterInfo,
     },
     time::TimePlugin,
@@ -57,12 +57,13 @@ use bevy::{
 };
 use bevy_hoyo_npr::{
     ANIME_EYEBROW_OVERLAY_DEBUG_COLOR, ANIME_EYEBROW_SHADER_PATH,
-    ANIME_STENCIL_UNSUPPORTED_DIAGNOSTIC, AnimeEyebrowOverlay, AnimeHairPart, AnimeRenderSet,
-    EYEBROW_OVERLAY_DEPTH_CLEAR, EYEBROW_OVERLAY_STENCIL_CLEAR, EYEBROW_OVERLAY_STENCIL_REFERENCE,
-    EyebrowOverlayPlugin, StencilSupport, eyebrow_entity_needs_no_automatic_batching,
-    eyebrow_mask_entity_selected, eyebrow_overlay_entity_selected,
-    eyebrow_overlay_stencil_diagnostic, eyebrow_overlay_stencil_warning_once,
-    eyebrow_overlay_target_requires_rebuild,
+    ANIME_STENCIL_UNSUPPORTED_DIAGNOSTIC, AnimeCharacterMaterial, AnimeEyebrowOverlay,
+    AnimeEyebrowOverlaySettings, AnimeHairPart, AnimeMaterialConfig, AnimeMaterialPlugin,
+    AnimePreset, AnimeRenderSet, EYEBROW_OVERLAY_DEPTH_CLEAR, EYEBROW_OVERLAY_STENCIL_CLEAR,
+    EYEBROW_OVERLAY_STENCIL_REFERENCE, EyebrowOverlayPlugin, StencilSupport,
+    eyebrow_entity_needs_no_automatic_batching, eyebrow_mask_entity_selected,
+    eyebrow_overlay_entity_selected, eyebrow_overlay_stencil_diagnostic,
+    eyebrow_overlay_stencil_warning_once, eyebrow_overlay_target_requires_rebuild,
 };
 use common::offscreen::{
     AdapterSnapshot, CapturedImage, OffscreenApp, OffscreenConfig, PixelRegion, load_png,
@@ -273,7 +274,11 @@ fn new_eyebrow_offscreen(config: OffscreenConfig) -> OffscreenApp {
         GltfPlugin::default(),
         PbrPlugin::default(),
     ));
-    app.add_plugins((EyebrowOverlayPlugin, ScheduleRunnerPlugin::run_once()));
+    app.add_plugins((
+        AnimeMaterialPlugin,
+        EyebrowOverlayPlugin,
+        ScheduleRunnerPlugin::run_once(),
+    ));
 
     while app.plugins_state() == PluginsState::Adding {
         bevy::tasks::tick_global_task_pools_on_main_thread();
@@ -597,6 +602,288 @@ fn offscreen_eyebrow_overlay_shows_through_bangs_and_respects_occluders_and_cull
     assert!(report_path.is_file());
 
     // No wgpu validation errors or render-pass errors were logged.
+    let errors = captured_errors.0.lock().expect("error log mutex");
+    for error in errors.iter() {
+        println!("[eyebrow_overlay] captured ERROR log: {error}");
+    }
+    let fatal_errors: Vec<&String> = errors
+        .iter()
+        .filter(|error| {
+            let lower = error.to_ascii_lowercase();
+            lower.contains("validation")
+                || lower.contains("wgpu")
+                || lower.contains("uncaptured")
+                || lower.contains("error encountered while rendering")
+        })
+        .collect();
+    assert!(
+        fatal_errors.is_empty(),
+        "wgpu validation/rendering errors were logged: {fatal_errors:?}"
+    );
+}
+
+fn solid_overlay_image(rgba: [u8; 4]) -> Image {
+    Image::new(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba.to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+fn is_overlay_orange(pixel: [u8; 4]) -> bool {
+    pixel[0] > 170 && (60..200).contains(&pixel[1]) && pixel[2] < 120
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn offscreen_textured_eyebrow_overlay_uses_material_texture_and_crops_alpha_zero() {
+    let captured_errors = ErrorLogCapture::default();
+    let subscriber = bevy::log::tracing_subscriber::registry().with(captured_errors.clone());
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+
+    let build_scene = |overlay_rgba: [u8; 4]| -> (OffscreenApp, PixelRegion) {
+        let mut offscreen = new_eyebrow_offscreen(OffscreenConfig {
+            width: 256,
+            height: 256,
+            clear_color: Color::srgb_u8(BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2]),
+            camera_distance: 3.0,
+            ..OffscreenConfig::default()
+        });
+        let world = offscreen.app.world_mut();
+        let make_material = |world: &mut World, rgb: [u8; 3]| {
+            world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: Color::srgb_u8(rgb[0], rgb[1], rgb[2]),
+                    unlit: true,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..StandardMaterial::default()
+                })
+        };
+        let face_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(quad_mesh(0.8, 0.9));
+        let eyebrow_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(quad_mesh(0.55, 0.18));
+        let hair_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(quad_mesh(0.7, 0.5));
+        let face_material = make_material(world, [255, 220, 210]);
+        let hair_material = make_material(world, [200, 40, 40]);
+        let base_color = world
+            .resource_mut::<Assets<Image>>()
+            .add(solid_overlay_image(overlay_rgba));
+        let overlay_material = world.resource_mut::<Assets<AnimeCharacterMaterial>>().add(
+            AnimeCharacterMaterial::new(
+                AnimePreset::ZzzHybridPbr,
+                AnimeMaterialConfig::default(),
+                base_color,
+                None,
+                None,
+                None,
+                Default::default(),
+                None,
+            ),
+        );
+        world.spawn((
+            Mesh3d(face_mesh),
+            MeshMaterial3d(face_material),
+            Transform::from_xyz(0.0, 0.0, 0.0),
+        ));
+        world.spawn((
+            Mesh3d(eyebrow_mesh),
+            MeshMaterial3d(overlay_material),
+            AnimeEyebrowOverlay,
+            Transform::from_xyz(0.0, 0.05, 0.08),
+        ));
+        world.spawn((
+            Mesh3d(hair_mesh),
+            MeshMaterial3d(hair_material),
+            AnimeHairPart,
+            Transform::from_xyz(0.0, 0.1, 0.30),
+        ));
+        let region = PixelRegion::new(70, 104, 116, 38);
+        (offscreen, region)
+    };
+
+    // Opaque orange texture: overlay shows the real base_color texture, not cyan.
+    let (mut textured, region) = build_scene([255, 130, 50, 255]);
+    let (image, _) = textured
+        .capture_and_save("eyebrow_overlay_textured.png")
+        .expect("textured eyebrow overlay render should succeed");
+    let mut orange = 0u32;
+    let mut cyan = 0u32;
+    for y in region.y..region.y + region.height {
+        for x in region.x..region.x + region.width {
+            if let Some(pixel) = image.pixel(x, y) {
+                if is_overlay_orange(pixel) {
+                    orange += 1;
+                }
+                if is_overlay_cyan(pixel) {
+                    cyan += 1;
+                }
+            }
+        }
+    }
+    println!("[eyebrow_overlay] textured overlay orange={orange} cyan={cyan}");
+    assert!(
+        orange > 500,
+        "textured AnimeEyebrowOverlay must show sampled base_color orange over bangs, got {orange}"
+    );
+    assert_eq!(
+        cyan, 0,
+        "textured AnimeEyebrowOverlay must not output the cyan debug color, got {cyan}"
+    );
+
+    // alpha = 0 texture: fragment discarded, bangs stay red and no overlay appears.
+    let (mut cropped, region) = build_scene([255, 130, 50, 0]);
+    let (image, _) = cropped
+        .capture_and_save("eyebrow_overlay_alpha_zero.png")
+        .expect("alpha-zero eyebrow overlay render should succeed");
+    let mut alpha_zero_orange = 0u32;
+    for y in region.y..region.y + region.height {
+        for x in region.x..region.x + region.width {
+            if image.pixel(x, y).is_some_and(is_overlay_orange) {
+                alpha_zero_orange += 1;
+            }
+        }
+    }
+    let hair_pixel = image.pixel(128, 122).expect("bang probe in bounds");
+    println!(
+        "[eyebrow_overlay] alpha-zero overlay orange={alpha_zero_orange} bang_pixel={hair_pixel:?}"
+    );
+    assert_eq!(
+        alpha_zero_orange, 0,
+        "alpha=0 overlay texels must be discarded, got {alpha_zero_orange} overlay pixels"
+    );
+    assert!(
+        hair_pixel[0] > 140 && hair_pixel[1] < 110 && hair_pixel[2] < 110,
+        "bangs must remain visible through alpha=0 overlay, got {hair_pixel:?}"
+    );
+
+    let errors = captured_errors.0.lock().expect("error log mutex");
+    for error in errors.iter() {
+        println!("[eyebrow_overlay] captured ERROR log: {error}");
+    }
+    let fatal_errors: Vec<&String> = errors
+        .iter()
+        .filter(|error| {
+            let lower = error.to_ascii_lowercase();
+            lower.contains("validation")
+                || lower.contains("wgpu")
+                || lower.contains("uncaptured")
+                || lower.contains("error encountered while rendering")
+        })
+        .collect();
+    assert!(
+        fatal_errors.is_empty(),
+        "wgpu validation/rendering errors were logged: {fatal_errors:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn offscreen_dynamic_marker_insertion_takes_effect_without_hiding_entities() {
+    let captured_errors = ErrorLogCapture::default();
+    let subscriber = bevy::log::tracing_subscriber::registry().with(captured_errors.clone());
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+
+    let mut offscreen = new_eyebrow_offscreen(OffscreenConfig {
+        width: 256,
+        height: 256,
+        clear_color: Color::srgb_u8(BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2]),
+        camera_distance: 3.0,
+        ..OffscreenConfig::default()
+    });
+    let (eyebrow_entity, bangs_entity) = {
+        let world = offscreen.app.world_mut();
+        let make_material = |world: &mut World, rgb: [u8; 3]| {
+            world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color: Color::srgb_u8(rgb[0], rgb[1], rgb[2]),
+                    unlit: true,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..StandardMaterial::default()
+                })
+        };
+        let face_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(quad_mesh(0.8, 0.9));
+        let eyebrow_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(quad_mesh(0.55, 0.18));
+        let hair_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(quad_mesh(0.7, 0.5));
+        let face_material = make_material(world, [255, 220, 210]);
+        let eyebrow_material = make_material(world, [30, 30, 30]);
+        let hair_material = make_material(world, [200, 40, 40]);
+        world.spawn((
+            Mesh3d(face_mesh),
+            MeshMaterial3d(face_material),
+            Transform::from_xyz(0.0, 0.0, 0.0),
+        ));
+        // Both markers are absent during the warm-up frames.
+        let eyebrow_entity = world
+            .spawn((
+                Mesh3d(eyebrow_mesh),
+                MeshMaterial3d(eyebrow_material),
+                Transform::from_xyz(0.0, 0.05, 0.08),
+            ))
+            .id();
+        let bangs_entity = world
+            .spawn((
+                Mesh3d(hair_mesh),
+                MeshMaterial3d(hair_material),
+                Transform::from_xyz(0.0, 0.1, 0.30),
+            ))
+            .id();
+        (eyebrow_entity, bangs_entity)
+    };
+    let region = PixelRegion::new(70, 104, 116, 38);
+
+    // Render several frames before any markers exist (first extraction sees
+    // normal occluders only).
+    offscreen.render_frames(4);
+    let before = offscreen
+        .capture()
+        .expect("pre-marker eyebrow capture should succeed");
+    let before_overlay = count_overlay_pixels(&before, region);
+    assert_eq!(
+        before_overlay, 0,
+        "no overlay should be visible before AnimeEyebrowOverlay is inserted, got {before_overlay}"
+    );
+
+    // Dynamically insert the markers at runtime.
+    {
+        let world = offscreen.app.world_mut();
+        world.entity_mut(bangs_entity).insert(AnimeHairPart);
+        world
+            .entity_mut(eyebrow_entity)
+            .insert((AnimeEyebrowOverlay, AnimeEyebrowOverlaySettings::default()));
+    }
+    let (after, _) = offscreen
+        .capture_and_save("eyebrow_overlay_dynamic_markers.png")
+        .expect("post-marker eyebrow capture should succeed");
+    let after_overlay = count_overlay_pixels(&after, region);
+    println!(
+        "[eyebrow_overlay] dynamic marker overlay pixels before={before_overlay} after={after_overlay}"
+    );
+    assert!(
+        after_overlay > 500,
+        "dynamic AnimeHairPart + AnimeEyebrowOverlay insertion must take effect immediately, got {after_overlay}"
+    );
+
     let errors = captured_errors.0.lock().expect("error log mutex");
     for error in errors.iter() {
         println!("[eyebrow_overlay] captured ERROR log: {error}");

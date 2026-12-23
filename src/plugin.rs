@@ -3,11 +3,12 @@ use bevy::reflect::std_traits::ReflectDefault;
 
 use crate::assets::AnimeAssetPlugin;
 use crate::components::{
-    AnimeEyebrowOverlay, AnimeHairPart, AnimeHairShadowProxy, AnimeHeadBoneTag,
-    AnimeMaterialPreset, AnimeOutline, AnimeOutlineSettings, HeadDirectionTracker,
+    AnimeEyebrowOverlay, AnimeEyebrowOverlaySettings, AnimeHairPart, AnimeHairShadowProxy,
+    AnimeHeadBoneTag, AnimeMaterialPreset, AnimeOutline, AnimeOutlineSettings,
+    HeadDirectionTracker,
 };
 use crate::config::{
-    AnimeCameraPreset, AnimeDayNight, AnimeMaterialConfig, AnimeMaterialKind,
+    AnimeAlphaMode, AnimeCameraPreset, AnimeDayNight, AnimeMaterialConfig, AnimeMaterialKind,
     AnimeOutlineWeightChannel, AnimeQualityPreset, AnimeTextureSlot, ChannelSwizzle,
     PackedMapBRole, SwizzleChannel,
 };
@@ -29,6 +30,7 @@ pub(crate) fn register_anime_types(app: &mut App) {
         .register_type::<AnimePresetKey>()
         .register_type::<AnimeOutline>()
         .register_type::<AnimeEyebrowOverlay>()
+        .register_type::<AnimeEyebrowOverlaySettings>()
         .register_type::<AnimeHairPart>()
         .register_type::<AnimeHairShadowProxy>()
         .register_type::<AnimeHeadBoneTag>()
@@ -37,6 +39,7 @@ pub(crate) fn register_anime_types(app: &mut App) {
         .register_type::<AnimeOutlineWeightChannel>()
         .register_type::<AnimeMaterialPreset>()
         .register_type::<AnimeMaterialConfig>()
+        .register_type::<AnimeAlphaMode>()
         .register_type::<ChannelSwizzle>()
         .register_type::<SwizzleChannel>()
         .register_type::<PackedMapBRole>()
@@ -49,6 +52,7 @@ pub(crate) fn register_anime_types(app: &mut App) {
         .register_type_data::<AnimePreset, ReflectDefault>()
         .register_type_data::<AnimeOutline, ReflectDefault>()
         .register_type_data::<AnimeEyebrowOverlay, ReflectDefault>()
+        .register_type_data::<AnimeEyebrowOverlaySettings, ReflectDefault>()
         .register_type_data::<AnimeHairPart, ReflectDefault>()
         .register_type_data::<AnimeHairShadowProxy, ReflectDefault>()
         .register_type_data::<AnimeHeadBoneTag, ReflectDefault>()
@@ -57,6 +61,7 @@ pub(crate) fn register_anime_types(app: &mut App) {
         .register_type_data::<AnimeOutlineWeightChannel, ReflectDefault>()
         .register_type_data::<AnimeMaterialPreset, ReflectDefault>()
         .register_type_data::<AnimeMaterialConfig, ReflectDefault>()
+        .register_type_data::<AnimeAlphaMode, ReflectDefault>()
         .register_type_data::<ChannelSwizzle, ReflectDefault>()
         .register_type_data::<PackedMapBRole, ReflectDefault>()
         .register_type_data::<AnimeMaterialKind, ReflectDefault>()

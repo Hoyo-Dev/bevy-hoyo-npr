@@ -52,13 +52,14 @@ const COMMON_MODULES: [&str; 4] = [
     "bevy_hoyo_npr::shaders::common::sdf",
 ];
 
-/// The five optional boolean shader-defs in addition to preset/prepass bits.
-const OPTIONAL_DEFS: [&str; 5] = [
+/// The six optional boolean shader-defs in addition to preset/prepass bits.
+const OPTIONAL_DEFS: [&str; 6] = [
     "HAS_NORMAL_MAP",
     "HAS_MATCAP_ARRAY",
     "FACE_SDF_ENABLED",
     "DEPTH_EDGE_LIGHT_ENABLED",
     "HAIR_SHADOW_ENABLED",
+    "MAY_DISCARD",
 ];
 
 struct ShaderEnvironment {
@@ -432,7 +433,7 @@ fn anime_material_wesl_compiles_and_validates_full_shader_def_matrix() {
             }
         }
     }
-    assert_eq!(compiled_combinations, 128);
+    assert_eq!(compiled_combinations, 256);
     println!("[wesl_compile] validated {compiled_combinations} shader-def combinations");
 }
 
@@ -613,6 +614,8 @@ fn eyebrow_overlay_wesl_compiles_and_validates_default_combination() {
     assert!(shader_source.contains("fn vertex"));
     assert!(shader_source.contains("fn fragment"));
     assert!(shader_source.contains("EYEBROW_OVERLAY_COLOR"));
+    assert!(shader_source.contains("overlay_base_color_texture"));
+    assert!(shader_source.contains("overlay_uniform"));
 
     let base_defs = [
         "MESH_PIPELINE",
@@ -624,19 +627,26 @@ fn eyebrow_overlay_wesl_compiles_and_validates_default_combination() {
         "VERTEX_TANGENTS",
         "VERTEX_COLORS",
     ];
-    let options = CompileOptions {
-        imports: true,
-        condcomp: true,
-        visibility: false,
-        ..Default::default()
-    };
-    let wgsl =
-        compile_module_and_validate(env, EYEBROW_ROOT_MODULE, &base_defs, "fn vertex", options);
-    assert!(
-        wgsl.contains("fn fragment"),
-        "compiled eyebrow_overlay.wesl must contain both vertex and fragment entry points"
-    );
-    println!("[wesl_compile] validated eyebrow_overlay.wesl default combination");
+    let no_uv_defs: Vec<&str> = base_defs
+        .iter()
+        .copied()
+        .filter(|name| *name != "VERTEX_UVS_A")
+        .collect();
+    for defs in [&base_defs[..], &no_uv_defs[..]] {
+        let options = CompileOptions {
+            imports: true,
+            condcomp: true,
+            visibility: false,
+            ..Default::default()
+        };
+        let wgsl =
+            compile_module_and_validate(env, EYEBROW_ROOT_MODULE, defs, "fn vertex", options);
+        assert!(
+            wgsl.contains("fn fragment"),
+            "compiled eyebrow_overlay.wesl must contain both vertex and fragment entry points"
+        );
+    }
+    println!("[wesl_compile] validated eyebrow_overlay.wesl textured and fallback combinations");
 }
 
 #[test]
@@ -920,6 +930,7 @@ fn bindless_material_and_outline_wesl_compile_and_validate() {
         "FACE_SDF_ENABLED",
         "DEPTH_EDGE_LIGHT_ENABLED",
         "HAIR_SHADOW_ENABLED",
+        "MAY_DISCARD",
     ];
 
     let mut material_variants = 0usize;
@@ -1073,6 +1084,7 @@ fn shader_def_table_matches_frozen_adr_bits_and_shader_source() {
         ("FACE_SDF_ENABLED", 1u32 << 5),
         ("DEPTH_EDGE_LIGHT_ENABLED", 1u32 << 6),
         ("HAIR_SHADOW_ENABLED", 1u32 << 7),
+        ("MAY_DISCARD", 1u32 << 9),
     ];
     assert_eq!(SHADER_DEF_TABLE.len(), expected.len());
     let shader_source = include_str!("../src/shaders/anime_material.wesl");
@@ -1120,7 +1132,12 @@ fn invalid_material_keys_are_rejected_and_material_key_composition_is_stable() {
             .expect("DOUBLE_SIDED key bit is valid")
             .contains(AnimeMaterialKey::DOUBLE_SIDED)
     );
-    assert!(AnimeMaterialKey::from_bits(genshin | (1 << 9)).is_none());
+    assert!(
+        AnimeMaterialKey::from_bits(genshin | (1 << 9))
+            .expect("MAY_DISCARD key bit is valid")
+            .contains(AnimeMaterialKey::MAY_DISCARD)
+    );
+    assert!(AnimeMaterialKey::from_bits(genshin | (1 << 10)).is_none());
 
     let prepass = AnimeMaterialKey::GENSHIN_CLASSIC.with_prepass();
     assert_eq!(prepass.bits(), genshin | (1 << 4));
@@ -1180,6 +1197,8 @@ fn material_shader_skeleton_wires_uniform_fields_and_swizzle_helpers() {
         "packed_map_b_role",
         "ramp_shadow_range",
         "reserved",
+        "alpha_cutoff",
+        "alpha_multiplier",
     ] {
         assert!(
             source.contains(field),

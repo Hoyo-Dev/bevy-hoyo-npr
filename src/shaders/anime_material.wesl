@@ -116,7 +116,8 @@ struct AnimeMaterialUniform {
     swizzle_packed_map_b: vec4<u32>,
     packed_map_b_role: u32,
     ramp_shadow_range: f32,
-    // `.x` = clamped day/night weight (0 = day, 1 = night); `.y/.z` reserved.
+    // `.x` = clamped day/night weight (0 = day, 1 = night); `.y` = Blend
+    // alpha pass-through flag (1 = AnimeAlphaMode::Blend); `.z` reserved.
     reserved: vec3<f32>,
     // Analytic hair highlight exponent (`SP Shininess`); <= 0 falls back to 16.
     hair_shininess: f32,
@@ -124,6 +125,9 @@ struct AnimeMaterialUniform {
     face_shadow_day: vec4<f32>,
     // Linear RGB night shadow tint + `.w` enable flag (1 = enabled, 0 = off).
     face_shadow_night: vec4<f32>,
+    // Alpha-mask cutoff (Mask mode) and material alpha multiplier (Mask/Blend).
+    alpha_cutoff: f32,
+    alpha_multiplier: f32,
 }
 
 // Facial lighting uniform (MAT-06): head world axes plus optional horizontal
@@ -484,6 +488,47 @@ fn genshin_fallback_tangent(normal: vec3<f32>) -> vec3<f32> {
     return safe_normalize(candidate);
 }
 
+// ZZZ tangent-space normal-map perturbation. `normal_sample` is the raw linear
+// normal texel; neutral [128,128,255] decodes to (0,0,1) so the existing ZZZ
+// baseline (flat golden normal map) stays pixel-identical. Missing vertex
+// tangents safely fall back to `genshin_fallback_tangent`.
+fn zzz_apply_normal_map(
+    world_normal: vec3<f32>,
+    tangent_xyz: vec3<f32>,
+    tangent_w: f32,
+    normal_sample: vec3<f32>,
+) -> vec3<f32> {
+    var decoded_xy = normal_sample.xy * 2.0 - vec2<f32>(1.0, 1.0);
+    if (abs(decoded_xy.x) < 0.01) {
+        decoded_xy.x = 0.0;
+    }
+    if (abs(decoded_xy.y) < 0.01) {
+        decoded_xy.y = 0.0;
+    }
+    // Flat/neutral normal maps are a bit-exact no-op (baseline preservation).
+    if (decoded_xy.x == 0.0 && decoded_xy.y == 0.0) {
+        return safe_normalize(world_normal);
+    }
+    let n = safe_normalize(world_normal);
+    var tangent = tangent_xyz;
+    var w_sign = select(-1.0, 1.0, tangent_w >= 0.0);
+    let orthogonal = tangent - n * dot(n, tangent);
+    if (dot(orthogonal, orthogonal) < 1e-8) {
+        tangent = genshin_fallback_tangent(n);
+        w_sign = 1.0;
+    } else {
+        tangent = safe_normalize(orthogonal);
+    }
+    let bitangent = cross(n, tangent) * w_sign;
+    let z = sqrt(max(1.0 - dot(decoded_xy, decoded_xy), 0.0));
+    let local = vec3<f32>(decoded_xy.x, decoded_xy.y, z);
+    let perturbed = safe_normalize(tangent * local.x + bitangent * local.y + n * local.z);
+    if (dot(perturbed, perturbed) > 0.5) {
+        return perturbed;
+    }
+    return n;
+}
+
 // Shared FaceSDF evaluation for both presets (`docs/asset_spec.md` §3.5).
 // Projects L onto XZ, rotates it by `light_xz_rotation`, flips U for
 // `dot(R, L) > 0`, samples the threshold from `packed_map_b` and returns the
@@ -522,8 +567,10 @@ fn fragment(
     // Alpha discard guard shared with the main pass so masked materials keep
     // their prepass depth/normal consistent (MAY_DISCARD shader-def).
     @if(MAY_DISCARD && VERTEX_UVS_A) {
-        let prepass_alpha = anime_sample_base_color(slot, in.uv).a;
-        if (prepass_alpha < MAY_DISCARD_ALPHA_THRESHOLD) {
+        let prepass_mat = anime_material_uniform(slot);
+        let prepass_alpha =
+            anime_sample_base_color(slot, in.uv).a * prepass_mat.alpha_multiplier;
+        if (prepass_alpha < prepass_mat.alpha_cutoff) {
             discard;
         }
     }
@@ -548,12 +595,17 @@ fn fragment(
         slot = anime_material_slot(in.instance_index);
     }
     let mat = anime_material_uniform(slot);
+    var base_alpha_uv = vec2<f32>(0.5, 0.5);
+    @if(VERTEX_UVS_A) {
+        base_alpha_uv = in.uv;
+    }
     // Back faces of double-sided materials receive a flipped world normal so
     // lighting on the inner side of cloth/cape cards does not turn black.
     let world_normal = select(-in.world_normal, in.world_normal, is_front_facing);
     @if(MAY_DISCARD && VERTEX_UVS_A) {
-        let discard_alpha = anime_sample_base_color(slot, in.uv).a;
-        if (discard_alpha < MAY_DISCARD_ALPHA_THRESHOLD) {
+        let discard_alpha =
+            anime_sample_base_color(slot, in.uv).a * mat.alpha_multiplier;
+        if (discard_alpha < mat.alpha_cutoff) {
             discard;
         }
     }
@@ -598,7 +650,22 @@ fn fragment(
             );
         }
 
-        let normal = safe_normalize(world_normal);
+        var normal = safe_normalize(world_normal);
+        @if(HAS_NORMAL_MAP) {
+            let normal_sample = anime_sample_normal(slot, uv);
+            var tangent_xyz = vec3<f32>(0.0);
+            var tangent_w = 1.0;
+            @if(VERTEX_TANGENTS) {
+                tangent_xyz = in.world_tangent.xyz;
+                tangent_w = in.world_tangent.w;
+            }
+            normal = zzz_apply_normal_map(
+                normal,
+                tangent_xyz,
+                tangent_w,
+                normal_sample.rgb,
+            );
+        }
         let light_dir = genshin_light_direction();
         let to_view = safe_normalize(view.world_position - in.world_position.xyz);
         let half_dir = safe_normalize(light_dir + to_view);
@@ -692,11 +759,6 @@ fn fragment(
         // Emissive: EmissiveMask * base_color from the Mix0.B >= 0.2 branch.
         let emissive = base_color * emissive_mask;
         color = shaded + emissive;
-
-        @if(HAS_NORMAL_MAP) {
-            let normal_sample = anime_sample_normal(slot, uv);
-            color = color * (1.0 + 0.0 * normal_sample.b);
-        }
     }
 
     @if(PRESET_GENSHIN) {
@@ -875,6 +937,10 @@ fn fragment(
     // project the view-space normal onto screen XY, compare linear depths at a
     // depth-scaled fixed pixel offset, and add an illuminated rim.
     @if(DEPTH_EDGE_LIGHT_ENABLED && !PREPASS_PIPELINE && DEPTH_PREPASS && NORMAL_PREPASS) {
+        // Transparent Blend materials are skipped by the depth/normal prepass,
+        // so sampling prepass depth would misclassify the whole surface as a
+        // silhouette edge; keep the depth edge rim for Opaque/Mask only.
+        if (mat.reserved.y <= 0.5) {
         let edge_current_view_z = depth_ndc_to_view_z(in.position.z);
         let edge_view_depth = max(abs(edge_current_view_z), 1e-4);
 
@@ -928,11 +994,20 @@ fn fragment(
             dot(edge_prepass_normal, edge_to_view),
         );
         color = color + vec3<f32>(1.0, 0.97, 0.92) * (edge_falloff * EDGE_LIGHT_STRENGTH);
+        }
     }
     @if(HAIR_SHADOW_ENABLED && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE) {
         color = color * mix(vec3<f32>(1.0), HAIR_SHADOW_TINT, hair_shadow);
     }
 
     let _unused_probe_input = in.position;
+    @if(!MAY_DISCARD) {
+        if (mat.reserved.y > 0.5) {
+            let blend_alpha = saturate(
+                anime_sample_base_color(slot, base_alpha_uv).a * mat.alpha_multiplier,
+            );
+            return vec4<f32>(color, blend_alpha);
+        }
+    }
     return vec4<f32>(color, 1.0);
 }

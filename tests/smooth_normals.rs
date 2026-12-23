@@ -5,15 +5,18 @@
 use std::fs;
 use std::path::PathBuf;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::app::App;
+use bevy::asset::{AssetApp, AssetPlugin, Assets, RenderAssetUsages};
 use bevy::math::Vec3;
-use bevy::mesh::{Mesh, VertexAttributeValues};
+use bevy::mesh::{Mesh, Mesh3d, VertexAttributeValues};
+use bevy::prelude::MinimalPlugins;
 use bevy::render::render_resource::PrimitiveTopology;
 use bevy_hoyo_npr::smooth_normals::{
     SMOOTH_NORMAL_NO_BASIS_WARNING, SMOOTH_NORMAL_QUANT, apply_smooth_normals, decode_oct,
     encode_oct, generate_smooth_normals, gram_schmidt_tbn, project_to_tangent_space,
     validate_smooth_normal_values, weld_key,
 };
+use bevy_hoyo_npr::{AnimeOutline, AnimeOutlinePlugin};
 use bevy_hoyo_npr::{
     AssetDiagnostic, AssetDiagnosticCode, parse_json, smooth_normal_attribute,
     validate_smooth_normal_accessor, validate_smooth_normal_value,
@@ -654,6 +657,69 @@ fn applying_valid_golden_smooth_normals_is_a_no_op() {
 // ---------------------------------------------------------------------------
 // Determinism
 // ---------------------------------------------------------------------------
+
+#[test]
+fn outline_plugin_runtime_system_generates_smooth_normals_once_and_is_idempotent() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.init_asset::<Mesh>();
+    app.init_asset::<bevy::shader::Shader>();
+    app.add_plugins(AnimeOutlinePlugin);
+
+    let mesh_handle = {
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        meshes.add(uv_only_quad_mesh())
+    };
+    app.world_mut()
+        .spawn((Mesh3d(mesh_handle.clone()), AnimeOutline));
+    app.update();
+    let first = {
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let mesh = meshes.get(&mesh_handle).expect("mesh asset present");
+        smooth_values(mesh)
+    };
+    assert_eq!(first.len(), 4);
+    for value in &first {
+        assert_valid_stored_value(*value);
+    }
+
+    // Running additional frames must be a no-op (idempotent, no regeneration).
+    app.update();
+    let second = {
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let mesh = meshes.get(&mesh_handle).expect("mesh asset present");
+        smooth_values(mesh)
+    };
+    assert_eq!(second, first);
+
+    // Existing valid attribute is untouched; missing tangent basis falls back
+    // safely (object-space encoding) without panicking.
+    let no_basis_handle = {
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 0.0, 1.0]; 3]);
+        meshes.add(mesh)
+    };
+    app.world_mut()
+        .spawn((Mesh3d(no_basis_handle.clone()), AnimeOutline));
+    app.update();
+    {
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let mesh = meshes.get(&no_basis_handle).expect("mesh asset present");
+        let stored = smooth_values(mesh);
+        assert_eq!(stored.len(), 3);
+        for value in &stored {
+            assert_valid_stored_value(*value);
+        }
+    }
+}
 
 #[test]
 fn repeated_generation_is_byte_identical() {

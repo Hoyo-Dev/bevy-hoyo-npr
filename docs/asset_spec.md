@@ -191,12 +191,24 @@ else: // B >= 0.2
 - `shading_id` 由 `config.material_kind` 与 `Mix1.R` 决定（`Body`/`Hair`/`Metal` 用 `Mix1.R`；`Face` 也可用 `Mix1.R` 选面部曲线），`level` 由 MAT-05 着色实现按材质/光照分层选取（0..4），但图集的行序与尺寸在此冻结，不得改成 5 列转置布局。
 - Golden 生成器必须填充全部 25 行，使不同 ID/level 行颜色可区分且每行沿 `u` 单调平滑。
 
+### 3.8.1 `AnimeDayNight` 在 `ZzzHybridPbr` 的适用范围
+
+- ZZZ 的 `256×25` 5×5 Ramp 图集（3.8 节）只包含单一的 5×5 曲线组，**没有独立的夜晚行**。
+- 在 `ZzzHybridPbr` 中，`AnimeDayNight.weight` 仅驱动 `Face` 材质的 `face_shadow_day_tint` / `face_shadow_night_tint`（3.5.1 节）之间插值；`Body` / `Hair` / `Metal` 的 Ramp 着色不受 `AnimeDayNight` 影响。
+- ZZZ 的全局夜晚色温/压暗应通过 `LogcLutPass` 后处理或切换/替换 `ramp_lut` 贴图实现，不得假设 `AnimeDayNight` 会自动切换 ZZZ Ramp 行。
+
 ### 3.9 MatCap Array（绑定到 `matcap_array`）
 
 - 类型：`Texture2DArray<f32>`（Bevy `Image` 以二维数组维度与视图上传；manifest 用 `matcap_arrays` 条目描述层顺序）。Golden 源图：4 张 `64×64` RGBA8 线性 PNG（`textures/matcap/layer_00.png` .. `layer_03.png`），按 manifest 层顺序组装；生产资产可用 KTX2/DDS 数组，仍须满足下表。
 - 通道语义：RGB 为 MatCap 明暗/反射颜色乘子（可由 `matcap_tint` 染色），A 必须为 `1.0`；层内容不得为空白或重复（Golden 各层为不同确定性渐变/环纹，与真实游戏 MatCap 无版权关联）。
 - 采样约定：视角空间法线 `N_view` 的 `xy * 0.5 + 0.5` 作为 UV（配合资产/材质配置中的 `scale/offset` 取样区域，实现见 MAT-05），层索引来自 `Mix0.A` 公式；Linear、ClampToEdge、无 Mipmap、无压缩；数组各层宽高必须一致。
 - 约束：`1 <= matcap_layers <= 8`；`matcap_layers` 大于实际数组层数或为 0 触发 `InvalidConfig`；`GenshinClassic` 材质绑定有效 `matcap_array` 时不设置 `HAS_MATCAP_ARRAY` 且不采样。
+
+### 3.9.1 材质 Alpha 模式（`alpha_mode` / `alpha_multiplier`）
+
+- `AnimeMaterialConfig.alpha_mode: AnimeAlphaMode` 默认 `Opaque`（保持既有不透明行为与 `AlphaMode::Opaque` 像素一致）；`Mask(cutoff)` 启用 `MAY_DISCARD`，在 prepass 与主 pass 中按 `base_color.a * alpha_multiplier < alpha_cutoff` 丢弃片段；`Blend` 使用透明混合并输出 `saturate(base_color.a * alpha_multiplier)`。
+- `alpha_multiplier` 默认 `1.0`，用于贴图 alpha 已为 255 但材质需要整体透明度（如 ZZZ `009_目影` 的 0.35 混合）的场景。
+- glTF 转换解析 `materials[*].alphaMode`（`OPAQUE`/`MASK`/`BLEND`）与 `alphaCutoff`（默认 `0.5`）并写入转换后材质的 `config.alpha_mode`。
 
 ### 3.10 `ChannelSwizzle` 规则
 

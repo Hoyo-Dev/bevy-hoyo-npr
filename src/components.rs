@@ -12,6 +12,31 @@ pub struct AnimeOutline;
 #[reflect(Component)]
 pub struct AnimeEyebrowOverlay;
 
+/// Optional per-entity rendering settings for [`AnimeEyebrowOverlay`].
+///
+/// Defaults keep the historical debug-overlay behavior (opacity `0.85`,
+/// single-sided/back-face culled). When the entity also carries an
+/// [`AnimeCharacterMaterial`](crate::AnimeCharacterMaterial), its `base_color`
+/// texture is sampled instead of the debug color and its `double_sided` flag
+/// is inherited (`settings.double_sided || material.double_sided`).
+#[derive(Component, Reflect, Clone, Copy, Debug, PartialEq)]
+#[reflect(Component)]
+pub struct AnimeEyebrowOverlaySettings {
+    /// Overlay opacity multiplied into the sampled texture alpha.
+    pub opacity: f32,
+    /// Render both triangle faces (`cull_mode = None`) when true.
+    pub double_sided: bool,
+}
+
+impl Default for AnimeEyebrowOverlaySettings {
+    fn default() -> Self {
+        Self {
+            opacity: 0.85,
+            double_sided: false,
+        }
+    }
+}
+
 /// Marks hair meshes (such as bangs) used by hair-mask and shadow passes.
 #[derive(Component, Reflect, Default, Clone, Debug)]
 #[reflect(Component)]

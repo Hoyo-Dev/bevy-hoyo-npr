@@ -19,9 +19,21 @@ import bevy_pbr::render::morph;
 import bevy_pbr::render::forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 
-// Linear RGBA overlay marker color. Alpha blending composites it over the
-// main view target where the stencil mask equals 1.
+// Linear RGBA overlay fallback marker color used when the entity has no bound
+// `AnimeCharacterMaterial` base-color texture. Alpha blending composites it
+// over the main view target where the stencil mask equals 1.
 const EYEBROW_OVERLAY_COLOR: vec4<f32> = vec4<f32>(0.0, 0.85, 1.0, 0.9);
+
+// Lightweight per-entity overlay material group at group 3, independent of
+// the main material's bindless/non-bindless layout.
+// `params = (has_base_color_texture, opacity, alpha_cutoff, unused)`.
+struct EyebrowOverlayUniform {
+    params: vec4<f32>,
+}
+
+@group(3) @binding(0) var overlay_base_color_texture: texture_2d<f32>;
+@group(3) @binding(1) var overlay_base_color_sampler: sampler;
+@group(3) @binding(2) var<uniform> overlay_uniform: EyebrowOverlayUniform;
 
 @if(MORPH_TARGETS)
 fn eyebrow_morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex {
@@ -99,6 +111,19 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    @if(VERTEX_UVS_A) {
+        if (overlay_uniform.params.x > 0.5) {
+            let tex = textureSample(
+                overlay_base_color_texture,
+                overlay_base_color_sampler,
+                in.uv,
+            );
+            if (tex.a < overlay_uniform.params.z) {
+                discard;
+            }
+            return vec4<f32>(tex.rgb, tex.a * overlay_uniform.params.y);
+        }
+    }
     let _eyebrow_frag_coord = in.position;
     return EYEBROW_OVERLAY_COLOR;
 }

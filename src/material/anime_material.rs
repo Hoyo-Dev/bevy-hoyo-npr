@@ -19,7 +19,7 @@ use bevy::{
     shader::{ShaderDefVal, ShaderRef},
 };
 
-use crate::{AnimeDayNight, AnimeFaceUniform, AnimeMaterialConfig, AnimePreset};
+use crate::{AnimeAlphaMode, AnimeDayNight, AnimeFaceUniform, AnimeMaterialConfig, AnimePreset};
 
 use super::key::{
     ANIME_BINDLESS_SHADER_DEF, AnimeMaterialKey, BINDLESS_SAMPLER_ELEMENT_FACTOR,
@@ -104,6 +104,10 @@ pub struct AnimeMaterialUniform {
     /// Linear RGB `Face` night shadow tint plus `.w` enable flag (`1.0` when
     /// `config.face_shadow_night_tint` is `Some`, else `0.0`).
     pub face_shadow_night: [f32; 4],
+    /// Alpha-mask cutoff (`config.alpha_mode == Mask(c)`); defaults to `0.5`.
+    pub alpha_cutoff: f32,
+    /// Material alpha multiplier applied to `base_color.a` in Mask/Blend.
+    pub alpha_multiplier: f32,
 }
 
 /// GPU wire layout matching the WGSL `AnimeMaterialUniform` struct.
@@ -121,6 +125,8 @@ struct AnimeMaterialUniformGpu {
     hair_shininess: f32,
     face_shadow_day: Vec4,
     face_shadow_night: Vec4,
+    alpha_cutoff: f32,
+    alpha_multiplier: f32,
 }
 
 impl AnimeMaterialUniform {
@@ -139,6 +145,8 @@ impl AnimeMaterialUniform {
             hair_shininess: self.hair_shininess,
             face_shadow_day: Vec4::from_array(self.face_shadow_day),
             face_shadow_night: Vec4::from_array(self.face_shadow_night),
+            alpha_cutoff: self.alpha_cutoff,
+            alpha_multiplier: self.alpha_multiplier,
         }
     }
 
@@ -157,6 +165,8 @@ impl AnimeMaterialUniform {
             hair_shininess: gpu.hair_shininess,
             face_shadow_day: gpu.face_shadow_day.to_array(),
             face_shadow_night: gpu.face_shadow_night.to_array(),
+            alpha_cutoff: gpu.alpha_cutoff,
+            alpha_multiplier: gpu.alpha_multiplier,
         }
     }
 }
@@ -166,7 +176,7 @@ impl AnimeMaterialUniform {
 // Encoding/decoding is delegated to `AnimeMaterialUniformGpu` so the uniform
 // layout satisfies WGSL's 16-byte stride rule for uniform buffers.
 impl bevy::render::render_resource::ShaderType for AnimeMaterialUniform {
-    type ExtraMetadata = bevy::render::render_resource::encase::private::StructMetadata<12>;
+    type ExtraMetadata = bevy::render::render_resource::encase::private::StructMetadata<14>;
     const METADATA: bevy::render::render_resource::encase::private::Metadata<Self::ExtraMetadata> =
         <AnimeMaterialUniformGpu as bevy::render::render_resource::ShaderType>::METADATA;
     const UNIFORM_COMPAT_ASSERT: fn() =
@@ -235,7 +245,17 @@ impl AnimeMaterialUniform {
             swizzle_packed_map_b: config.swizzle_packed_map_b.to_uniform(),
             packed_map_b_role: config.packed_map_b_role.code(),
             ramp_shadow_range: config.ramp_shadow_range,
-            reserved: [0.0; 3],
+            // `.x` day/night weight (synced at runtime), `.y` Blend alpha
+            // pass-through flag (`1.0` only for AnimeAlphaMode::Blend).
+            reserved: [
+                0.0,
+                if matches!(config.alpha_mode, AnimeAlphaMode::Blend) {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
             hair_shininess: if config.hair_shininess.is_finite() && config.hair_shininess > 0.0 {
                 config.hair_shininess
             } else {
@@ -243,6 +263,12 @@ impl AnimeMaterialUniform {
             },
             face_shadow_day: pack_tint(config.face_shadow_day_tint),
             face_shadow_night: pack_tint(config.face_shadow_night_tint),
+            alpha_cutoff: config.alpha_mode.cutoff(),
+            alpha_multiplier: if config.alpha_multiplier.is_finite() {
+                config.alpha_multiplier
+            } else {
+                1.0
+            },
         }
     }
 }
@@ -379,6 +405,34 @@ impl AnimeCharacterMaterial {
     /// Set whether this material renders both faces.
     pub fn with_double_sided(mut self, double_sided: bool) -> Self {
         self.double_sided = double_sided;
+        self
+    }
+
+    /// Set the alpha handling mode (`Opaque`, `Mask(cutoff)`, or `Blend`).
+    ///
+    /// Updates `config.alpha_mode` and rebuilds the uniform payload so the
+    /// shader cutoff/multiplier and blend flag stay in sync.
+    pub fn with_alpha_mode(mut self, alpha_mode: AnimeAlphaMode) -> Self {
+        self.config.alpha_mode = alpha_mode;
+        self.uniform = AnimeMaterialUniform::from_config(&self.config, self.key().bits());
+        self
+    }
+
+    /// Set the material-level alpha multiplier applied to `base_color.a` in
+    /// `Mask` and `Blend` modes.
+    pub fn with_alpha_multiplier(mut self, alpha_multiplier: f32) -> Self {
+        self.config.alpha_multiplier = alpha_multiplier;
+        self.uniform = AnimeMaterialUniform::from_config(&self.config, self.key().bits());
+        self
+    }
+
+    /// Set a single fixed Linear RGB outline color for both presets.
+    ///
+    /// Internally sets `outline_palette = Some([linear_rgb; 5])`; in
+    /// `ZzzHybridPbr` this bypasses the dynamic HSV darkening and outputs the
+    /// exact fixed color, while `None` keeps the existing dynamic formula.
+    pub fn with_outline_color(mut self, linear_rgb: [f32; 3]) -> Self {
+        self.outline_palette = Some([linear_rgb; 5]);
         self
     }
 
@@ -543,10 +597,13 @@ impl Material for AnimeCharacterMaterial {
         ShaderRef::Path(ANIME_MATERIAL_SHADER_PATH.into())
     }
 
-    /// Character surfaces are opaque in both presets; the alpha channel of
-    /// `base_color` is reserved for masks rather than transparency sorting.
+    /// Map [`AnimeAlphaMode`] to Bevy's [`AlphaMode`]. Defaults to `Opaque`.
     fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Opaque
+        match self.config.alpha_mode {
+            AnimeAlphaMode::Opaque => AlphaMode::Opaque,
+            AnimeAlphaMode::Mask(_) => AlphaMode::Mask(self.config.alpha_mode.cutoff()),
+            AnimeAlphaMode::Blend => AlphaMode::Blend,
+        }
     }
 
     /// Depth/normal prepass uses the shared WESL file specialized with
@@ -672,6 +729,7 @@ mod tests {
             hair_shininess: 5.4,
             face_shadow_day_tint: Some([0.9765, 0.8027, 0.8027]),
             face_shadow_night_tint: Some([0.9118, 0.7844, 0.7844]),
+            ..Default::default()
         };
         let uniform = AnimeMaterialUniform::from_config(&config, 0x1AB);
         assert_eq!(uniform.material_kind, 2, "Hair encodes to 2");
@@ -694,6 +752,48 @@ mod tests {
             [0.9118, 0.7844, 0.7844, 1.0],
             "night tint packs enabled flag into .w"
         );
+        assert_eq!(uniform.alpha_cutoff, 0.5);
+        assert_eq!(uniform.alpha_multiplier, 1.0);
+    }
+
+    #[test]
+    fn alpha_mode_fields_pack_into_uniform_and_derive_key() {
+        let opaque = sample_material(AnimePreset::ZzzHybridPbr, AnimeMaterialConfig::default());
+        assert_eq!(opaque.alpha_mode(), AlphaMode::Opaque);
+        assert!(!opaque.key().contains(AnimeMaterialKey::MAY_DISCARD));
+        assert_eq!(opaque.uniform.alpha_cutoff, 0.5);
+        assert_eq!(opaque.uniform.alpha_multiplier, 1.0);
+        assert_eq!(opaque.uniform.reserved[1], 0.0);
+
+        let mask = sample_material(
+            AnimePreset::ZzzHybridPbr,
+            AnimeMaterialConfig {
+                alpha_mode: AnimeAlphaMode::Mask(0.35),
+                alpha_multiplier: 0.4,
+                ..Default::default()
+            },
+        );
+        assert_eq!(mask.alpha_mode(), AlphaMode::Mask(0.35));
+        assert!(mask.key().contains(AnimeMaterialKey::MAY_DISCARD));
+        assert_eq!(mask.uniform.alpha_cutoff, 0.35);
+        assert_eq!(mask.uniform.alpha_multiplier, 0.4);
+        assert_eq!(mask.uniform.reserved[1], 0.0);
+
+        let blend = opaque.clone().with_alpha_mode(AnimeAlphaMode::Blend);
+        assert_eq!(blend.alpha_mode(), AlphaMode::Blend);
+        assert!(!blend.key().contains(AnimeMaterialKey::MAY_DISCARD));
+        assert_eq!(blend.uniform.reserved[1], 1.0);
+        assert_eq!(blend.config.alpha_mode, AnimeAlphaMode::Blend);
+
+        let scaled = blend
+            .clone()
+            .with_alpha_multiplier(0.35)
+            .with_alpha_mode(AnimeAlphaMode::Mask(0.6));
+        assert_eq!(scaled.alpha_mode(), AlphaMode::Mask(0.6));
+        assert_eq!(scaled.uniform.alpha_cutoff, 0.6);
+        assert_eq!(scaled.uniform.alpha_multiplier, 0.35);
+        assert!(scaled.key().contains(AnimeMaterialKey::MAY_DISCARD));
+        assert_eq!(scaled.uniform.flags, scaled.key().bits() & 0xFF);
     }
 
     #[test]
@@ -798,7 +898,7 @@ mod tests {
             uniform,
             "GPU wire conversion must be lossless"
         );
-        assert_eq!(uniform.size().get(), 144);
+        assert_eq!(uniform.size().get(), 160);
     }
 
     #[test]
@@ -884,8 +984,9 @@ mod tests {
     #[test]
     fn specialize_maps_every_key_bit_to_same_name_shader_def() {
         let genshin_all =
-            AnimeMaterialKey::from_bits(0xFD).expect("Genshin preset plus every feature bit");
-        let zzz_all = AnimeMaterialKey::from_bits(0xFE).expect("ZZZ preset plus every feature bit");
+            AnimeMaterialKey::from_bits(0x2FD).expect("Genshin preset plus every feature bit");
+        let zzz_all =
+            AnimeMaterialKey::from_bits(0x2FE).expect("ZZZ preset plus every feature bit");
         let mut covered = Vec::new();
         for (key, defs) in [
             (genshin_all, key_shader_defs(genshin_all)),
@@ -908,7 +1009,7 @@ mod tests {
             }
             covered.extend(key.shader_def_names());
         }
-        assert_eq!(covered.len(), 14);
+        assert_eq!(covered.len(), 16);
         for (index, (name, _)) in SHADER_DEF_TABLE.iter().enumerate() {
             let expected = if index < 2 { 1 } else { 2 };
             assert_cnt(

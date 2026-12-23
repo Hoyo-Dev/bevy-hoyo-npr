@@ -14,8 +14,8 @@ use bevy::gltf::{Gltf, GltfPlugin};
 use bevy::image::Image;
 use bevy::prelude::*;
 use bevy_hoyo_npr::{
-    AnimeAssetPlugin, AnimeMaterialConfig, AnimePreset, AnimeTextureSlot, AssetDiagnostic,
-    AssetDiagnosticCode, GoldenManifest, MaterialConversionSource, PackedMapBRole,
+    AnimeAlphaMode, AnimeAssetPlugin, AnimeMaterialConfig, AnimePreset, AnimeTextureSlot,
+    AssetDiagnostic, AssetDiagnosticCode, GoldenManifest, MaterialConversionSource, PackedMapBRole,
     SMOOTH_NORMAL_ATTRIBUTE_ID, SlotAssetRef, convert_gltf_materials, parse_gltf_document,
     parse_hoyo_npr_extras, smooth_normal_attribute,
 };
@@ -551,6 +551,94 @@ fn gltf_double_sided_flags_propagate_to_converted_materials() {
     // Non-boolean doubleSided is reported as InvalidConfig.
     let invalid = json.replace("\"doubleSided\": true", "\"doubleSided\": 1");
     let gltf = parse_gltf_document(&invalid, "invalid_double_sided.gltf").unwrap();
+    require_code(&gltf.diagnostics, AssetDiagnosticCode::InvalidConfig);
+}
+
+#[test]
+fn gltf_alpha_mode_and_cutoff_propagate_to_converted_materials() {
+    let json = r#"{
+        "materials": [
+            {
+                "name": "opaque",
+                "alphaMode": "OPAQUE",
+                "extras": { "hoyo_npr": { "preset": "ZzzHybridPbr", "config": { "material_kind": "Body" } } }
+            },
+            {
+                "name": "masked",
+                "alphaMode": "MASK",
+                "alphaCutoff": 0.35,
+                "extras": { "hoyo_npr": { "preset": "ZzzHybridPbr", "config": { "material_kind": "Body" } } }
+            },
+            {
+                "name": "masked_default",
+                "alphaMode": "MASK",
+                "extras": { "hoyo_npr": { "preset": "GenshinClassic", "config": { "material_kind": "Body" } } }
+            },
+            {
+                "name": "blended",
+                "alphaMode": "BLEND",
+                "extras": { "hoyo_npr": { "preset": "ZzzHybridPbr", "config": { "material_kind": "Body" } } }
+            }
+        ]
+    }"#;
+    let gltf = parse_gltf_document(json, "alpha.gltf").unwrap();
+    assert!(gltf.diagnostics.is_empty(), "{:?}", gltf.diagnostics);
+    assert_eq!(gltf.materials[0].alpha_mode, AnimeAlphaMode::Opaque);
+    assert_eq!(gltf.materials[1].alpha_mode, AnimeAlphaMode::Mask(0.35));
+    assert_eq!(
+        gltf.materials[2].alpha_mode,
+        AnimeAlphaMode::Mask(AnimeAlphaMode::DEFAULT_CUTOFF)
+    );
+    assert_eq!(gltf.materials[3].alpha_mode, AnimeAlphaMode::Blend);
+
+    let result = convert_gltf_materials(&gltf, None, "manifest.json", |asset: &SlotAssetRef| {
+        deterministic_handle(&asset.id)
+    });
+    let by_id: HashMap<_, _> = result
+        .materials
+        .iter()
+        .map(|entry| (entry.id.as_str(), &entry.material))
+        .collect();
+    assert_eq!(by_id["opaque"].config.alpha_mode, AnimeAlphaMode::Opaque);
+    assert_eq!(
+        by_id["masked"].config.alpha_mode,
+        AnimeAlphaMode::Mask(0.35)
+    );
+    assert_eq!(
+        by_id["masked_default"].config.alpha_mode,
+        AnimeAlphaMode::Mask(AnimeAlphaMode::DEFAULT_CUTOFF)
+    );
+    assert_eq!(by_id["blended"].config.alpha_mode, AnimeAlphaMode::Blend);
+    assert!(
+        by_id["masked"]
+            .key()
+            .contains(bevy_hoyo_npr::AnimeMaterialKey::MAY_DISCARD)
+    );
+    assert!(
+        !by_id["opaque"]
+            .key()
+            .contains(bevy_hoyo_npr::AnimeMaterialKey::MAY_DISCARD)
+    );
+    assert!(
+        !by_id["blended"]
+            .key()
+            .contains(bevy_hoyo_npr::AnimeMaterialKey::MAY_DISCARD)
+    );
+    assert_eq!(
+        by_id["masked"].alpha_mode(),
+        bevy::prelude::AlphaMode::Mask(0.35)
+    );
+    assert_eq!(
+        by_id["blended"].alpha_mode(),
+        bevy::prelude::AlphaMode::Blend
+    );
+
+    // Invalid alphaMode / alphaCutoff values produce InvalidConfig diagnostics.
+    let bad_mode = json.replace("\"OPAQUE\"", "\"CUTOUT\"");
+    let gltf = parse_gltf_document(&bad_mode, "bad_alpha.gltf").unwrap();
+    require_code(&gltf.diagnostics, AssetDiagnosticCode::InvalidConfig);
+    let bad_cutoff = json.replace("\"alphaCutoff\": 0.35", "\"alphaCutoff\": \"half\"");
+    let gltf = parse_gltf_document(&bad_cutoff, "bad_cutoff.gltf").unwrap();
     require_code(&gltf.diagnostics, AssetDiagnosticCode::InvalidConfig);
 }
 

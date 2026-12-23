@@ -11,6 +11,8 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
+
 use bevy::{
     app::{App, PluginsState, ScheduleRunnerPlugin, TaskPoolPlugin},
     asset::{AssetPlugin, AssetServer, LoadState, RenderAssetUsages},
@@ -25,6 +27,17 @@ use bevy::{
     gltf::GltfPlugin,
     image::{ImageAddressMode, ImageFilterMode, ImagePlugin, ImageSampler, ImageSamplerDescriptor},
     light::LightPlugin,
+    log::{
+        tracing::{
+            self, Event, Subscriber,
+            field::{Field, Visit},
+        },
+        tracing_subscriber::{
+            layer::{Context, Layer},
+            prelude::*,
+            registry::LookupSpan,
+        },
+    },
     mesh::MeshPlugin,
     pbr::PbrPlugin,
     prelude::*,
@@ -40,9 +53,9 @@ use bevy::{
     transform::TransformPlugin,
 };
 use bevy_hoyo_npr::{
-    AnimeCharacterMaterial, AnimeCharacterPlugin, AnimeMaterialConfig, AnimeMaterialKind,
-    AnimePreset, PackedMapBRole, ZzzPixelInput, ZzzPixelOutput, eval_zzz_pixel, half_lambert,
-    matcap_layer_index, zzz_ramp_u, zzz_shading_id,
+    AnimeAlphaMode, AnimeCharacterMaterial, AnimeCharacterPlugin, AnimeMaterialConfig,
+    AnimeMaterialKind, AnimePreset, PackedMapBRole, ZzzPixelInput, ZzzPixelOutput, eval_zzz_pixel,
+    half_lambert, matcap_layer_index, zzz_ramp_u, zzz_shading_id,
 };
 use common::{
     golden_gen::{
@@ -728,4 +741,367 @@ fn material_zzz_body_hair_metal_are_distinguishable() {
             );
         }
     }
+}
+
+#[derive(Clone, Default)]
+struct ErrorLogCapture(Arc<Mutex<Vec<String>>>);
+
+struct ErrorMessageVisitor(String);
+
+impl Visit for ErrorMessageVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.push_str(&format!("{value:?}"));
+        } else {
+            self.0.push_str(&format!(" {}={value:?}", field.name()));
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push_str(value);
+        } else {
+            self.0.push_str(&format!(" {}={value}", field.name()));
+        }
+    }
+}
+
+impl<S> Layer<S> for ErrorLogCapture
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::ERROR {
+            return;
+        }
+        let mut visitor = ErrorMessageVisitor(String::new());
+        event.record(&mut visitor);
+        if let Ok(mut events) = self.0.lock() {
+            events.push(format!(
+                "[{} {}] {}",
+                event.metadata().target(),
+                event.metadata().name(),
+                visitor.0
+            ));
+        }
+    }
+}
+
+fn assert_no_validation_errors(captured: &ErrorLogCapture) {
+    let errors = captured.0.lock().expect("error log mutex");
+    for error in errors.iter() {
+        println!("[material_zzz] captured ERROR log: {error}");
+    }
+    let fatal: Vec<&String> = errors
+        .iter()
+        .filter(|error| {
+            let lower = error.to_ascii_lowercase();
+            lower.contains("validation")
+                || lower.contains("wgpu")
+                || lower.contains("uncaptured")
+                || lower.contains("error encountered while rendering")
+        })
+        .collect();
+    assert!(
+        fatal.is_empty(),
+        "wgpu validation/rendering errors were logged: {fatal:?}"
+    );
+}
+
+fn solid_texture(rgba: [u8; 4], format: TextureFormat) -> Image {
+    Image::new(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba.to_vec(),
+        format,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+fn gradient_texture(width: u32, pixels: &[[u8; 4]], format: TextureFormat) -> Image {
+    let mut bytes = Vec::with_capacity((width * 4) as usize);
+    for pixel in pixels {
+        bytes.extend_from_slice(pixel);
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes,
+        format,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Nearest,
+        lod_min_clamp: 0.0,
+        lod_max_clamp: 0.0,
+        ..default()
+    });
+    image
+}
+
+struct SolidSceneOptions {
+    alpha_mode: AnimeAlphaMode,
+    alpha_multiplier: f32,
+    base_color: [u8; 4],
+    /// `None` = omit normal slot; `Some(None)` = flat [128,128,255];
+    /// `Some(Some(px))` = custom solid normal-map texel.
+    normal_pixels: Option<Option<[u8; 4]>>,
+    specular_mask: u8,
+    ramp_gradient: bool,
+    add_light: bool,
+}
+
+impl Default for SolidSceneOptions {
+    fn default() -> Self {
+        Self {
+            alpha_mode: AnimeAlphaMode::Opaque,
+            alpha_multiplier: 1.0,
+            base_color: [235, 40, 30, 255],
+            normal_pixels: Some(None),
+            specular_mask: 0,
+            ramp_gradient: false,
+            add_light: true,
+        }
+    }
+}
+
+fn build_solid_zzz_scene(options: SolidSceneOptions) -> OffscreenApp {
+    let mut offscreen = new_zzz_offscreen();
+    let world = offscreen.app.world_mut();
+    let base_color = world.resource_mut::<Assets<Image>>().add(solid_texture(
+        options.base_color,
+        TextureFormat::Rgba8UnormSrgb,
+    ));
+    let mix1 = world.resource_mut::<Assets<Image>>().add(solid_texture(
+        [26, 0, options.specular_mask, 255],
+        TextureFormat::Rgba8Unorm,
+    ));
+    let mix0 = world
+        .resource_mut::<Assets<Image>>()
+        .add(solid_texture([255, 140, 0, 255], TextureFormat::Rgba8Unorm));
+    let ramp = if options.ramp_gradient {
+        let pixels: Vec<[u8; 4]> = (0..=255u8)
+            .map(|value| [value, value, value, 255])
+            .collect();
+        world.resource_mut::<Assets<Image>>().add(gradient_texture(
+            pixels.len() as u32,
+            &pixels,
+            TextureFormat::Rgba8Unorm,
+        ))
+    } else {
+        world.resource_mut::<Assets<Image>>().add(solid_texture(
+            [255, 255, 255, 255],
+            TextureFormat::Rgba8Unorm,
+        ))
+    };
+    let normal = match options.normal_pixels {
+        None => None,
+        Some(None) => Some(world.resource_mut::<Assets<Image>>().add(solid_texture(
+            [128, 128, 255, 255],
+            TextureFormat::Rgba8Unorm,
+        ))),
+        Some(Some(pixels)) => Some(
+            world
+                .resource_mut::<Assets<Image>>()
+                .add(solid_texture(pixels, TextureFormat::Rgba8Unorm)),
+        ),
+    };
+    let config = AnimeMaterialConfig {
+        material_kind: AnimeMaterialKind::Body,
+        packed_map_b_role: PackedMapBRole::Mix0,
+        specular_intensity: 1.0,
+        alpha_mode: options.alpha_mode,
+        alpha_multiplier: options.alpha_multiplier,
+        ..Default::default()
+    };
+    let material = AnimeCharacterMaterial::new(
+        AnimePreset::ZzzHybridPbr,
+        config,
+        base_color,
+        normal,
+        Some(mix1),
+        Some(mix0),
+        ramp,
+        None,
+    );
+    let material = world
+        .resource_mut::<Assets<AnimeCharacterMaterial>>()
+        .add(material);
+    let mesh = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(probe_quad_mesh((32, 32)));
+    world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+    if options.add_light {
+        world.spawn((
+            DirectionalLight {
+                illuminance: 10_000.0,
+                ..default()
+            },
+            Transform::from_xyz(4.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+    offscreen.render_frames(3);
+    offscreen
+}
+
+fn capture_center_pixel(offscreen: &mut OffscreenApp, file_name: &str) -> [u8; 4] {
+    let (image, _) = offscreen
+        .capture_and_save(file_name)
+        .unwrap_or_else(|err| panic!("offscreen zzz capture failed: {err}"));
+    image.pixel(128, 128).expect("center pixel in bounds")
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn material_zzz_alpha_mask_blend_and_multiplier() {
+    let captured = ErrorLogCapture::default();
+    let subscriber = bevy::log::tracing_subscriber::registry().with(captured.clone());
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+    let background = [
+        f32::from(BACKGROUND_RGB[0]),
+        f32::from(BACKGROUND_RGB[1]),
+        f32::from(BACKGROUND_RGB[2]),
+    ];
+    let is_background =
+        |pixel: [u8; 4]| (0..3).all(|c| (f32::from(pixel[c]) - background[c]).abs() <= 4.0);
+
+    // Mask: opaque texel above cutoff renders; alpha=0 texel is discarded.
+    let mut visible = build_solid_zzz_scene(SolidSceneOptions {
+        alpha_mode: AnimeAlphaMode::Mask(0.5),
+        ..Default::default()
+    });
+    let visible_pixel = capture_center_pixel(&mut visible, "material_zzz_alpha_mask_visible.png");
+    assert!(
+        visible_pixel[0] > 180 && visible_pixel[1] < 90,
+        "Mask opaque texel must render red, got {visible_pixel:?}"
+    );
+
+    let mut discarded = build_solid_zzz_scene(SolidSceneOptions {
+        alpha_mode: AnimeAlphaMode::Mask(0.5),
+        base_color: [235, 40, 30, 0],
+        ..Default::default()
+    });
+    let discarded_pixel =
+        capture_center_pixel(&mut discarded, "material_zzz_alpha_mask_discarded.png");
+    assert!(
+        is_background(discarded_pixel),
+        "Mask alpha=0 texel must be discarded to background, got {discarded_pixel:?}"
+    );
+
+    // alpha_multiplier applies to A=255 textures in Mask mode: 0.35 * 255 < 0.5.
+    let mut masked_out = build_solid_zzz_scene(SolidSceneOptions {
+        alpha_mode: AnimeAlphaMode::Mask(0.5),
+        alpha_multiplier: 0.35,
+        ..Default::default()
+    });
+    let masked_out_pixel =
+        capture_center_pixel(&mut masked_out, "material_zzz_alpha_mask_multiplier.png");
+    assert!(
+        is_background(masked_out_pixel),
+        "Mask with alpha_multiplier 0.35 on A=255 must fall below cutoff 0.5, got {masked_out_pixel:?}"
+    );
+
+    // Blend: A=255 * alpha_multiplier=0.35 shows the red sheet semi-transparent
+    // over the blue clear color instead of an opaque red block.
+    let mut blended = build_solid_zzz_scene(SolidSceneOptions {
+        alpha_mode: AnimeAlphaMode::Blend,
+        alpha_multiplier: 0.35,
+        ..Default::default()
+    });
+    let blended_pixel = capture_center_pixel(&mut blended, "material_zzz_alpha_blend_035.png");
+    let mut opaque_red = build_solid_zzz_scene(SolidSceneOptions {
+        alpha_mode: AnimeAlphaMode::Blend,
+        alpha_multiplier: 1.0,
+        ..Default::default()
+    });
+    let opaque_pixel = capture_center_pixel(&mut opaque_red, "material_zzz_alpha_blend_100.png");
+    println!(
+        "[material_zzz] alpha pixels: visible={visible_pixel:?} discarded={discarded_pixel:?} masked_out={masked_out_pixel:?} blend035={blended_pixel:?} blend100={opaque_pixel:?}"
+    );
+    assert!(
+        opaque_pixel[0] > 180 && opaque_pixel[1] < 90,
+        "Blend multiplier 1.0 must render opaque red, got {opaque_pixel:?}"
+    );
+    // Expected linear blend ~ [147, 54, 99] in sRGB; require mixed color
+    // clearly between red and the blue background.
+    assert!(
+        (120..=175).contains(&blended_pixel[0])
+            && (30..=85).contains(&blended_pixel[1])
+            && (70..=130).contains(&blended_pixel[2]),
+        "Blend alpha 0.35 must let background show through, got {blended_pixel:?}"
+    );
+    assert!(
+        blended_pixel[1] > opaque_pixel[1] + 8 && blended_pixel[2] > opaque_pixel[2] + 40,
+        "Blend alpha 0.35 must differ visibly from opaque red, got {blended_pixel:?} vs {opaque_pixel:?}"
+    );
+    assert_no_validation_errors(&captured);
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn material_zzz_normal_map_perturbs_shading_and_neutral_matches_legacy() {
+    let captured = ErrorLogCapture::default();
+    let subscriber = bevy::log::tracing_subscriber::registry().with(captured.clone());
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+
+    let mut plain_scene = build_solid_zzz_scene(SolidSceneOptions {
+        base_color: [235, 140, 80, 255],
+        normal_pixels: None,
+        specular_mask: 255,
+        ramp_gradient: true,
+        add_light: true,
+        ..Default::default()
+    });
+    let plain = capture_center_pixel(&mut plain_scene, "material_zzz_normal_none.png");
+
+    let mut neutral_scene = build_solid_zzz_scene(SolidSceneOptions {
+        base_color: [235, 140, 80, 255],
+        normal_pixels: Some(None),
+        specular_mask: 255,
+        ramp_gradient: true,
+        add_light: true,
+        ..Default::default()
+    });
+    let neutral = capture_center_pixel(&mut neutral_scene, "material_zzz_normal_neutral.png");
+
+    let mut tilted_scene = build_solid_zzz_scene(SolidSceneOptions {
+        base_color: [235, 140, 80, 255],
+        normal_pixels: Some(Some([230, 128, 255, 255])),
+        specular_mask: 255,
+        ramp_gradient: true,
+        add_light: true,
+        ..Default::default()
+    });
+    let tilted = capture_center_pixel(&mut tilted_scene, "material_zzz_normal_tilted.png");
+    println!("[material_zzz] normal pixels: none={plain:?} neutral={neutral:?} tilted={tilted:?}");
+    let neutral_delta = (0..3)
+        .map(|c| plain[c].abs_diff(neutral[c]))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        neutral_delta <= 1,
+        "neutral [128,128,255] normal map must match legacy/no-normal render (delta {neutral_delta}): {plain:?} vs {neutral:?}"
+    );
+    let tilted_delta = (0..3)
+        .map(|c| neutral[c].abs_diff(tilted[c]))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        tilted_delta >= 4,
+        "tilted normal map must visibly change ZZZ shading, delta {tilted_delta}: {neutral:?} vs {tilted:?}"
+    );
+    assert_no_validation_errors(&captured);
 }

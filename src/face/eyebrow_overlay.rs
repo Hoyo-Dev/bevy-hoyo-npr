@@ -36,9 +36,10 @@ use std::{
 };
 
 use bevy::{
-    asset::UntypedAssetId,
+    asset::{AssetId, UntypedAssetId},
     camera::visibility::ViewVisibility,
     core_pipeline::{Core3d, Core3dSystems},
+    ecs::system::{SystemParamItem, lifetimeless::SRes},
     log::{error, warn},
     mesh::Mesh3d,
     pbr::{
@@ -62,18 +63,23 @@ use bevy::{
         render_phase::{
             AddRenderCommand, BinnedPhaseItem, BinnedRenderPhasePlugin, BinnedRenderPhaseType,
             CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, PhaseItem,
-            PhaseItemBatchSetKey, PhaseItemExtraIndex, SetItemPipeline, ViewBinnedRenderPhases,
+            PhaseItemBatchSetKey, PhaseItemExtraIndex, RenderCommand, RenderCommandResult,
+            SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
-            BlendState, CachedRenderPipelineId, ColorWrites, CompareFunction, DepthStencilState,
-            Extent3d, Face, LoadOp, Operations, PipelineCache, RenderPassDepthStencilAttachment,
-            RenderPassDescriptor, RenderPipelineDescriptor, SpecializedMeshPipeline,
+            BindGroup, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+            BindGroupLayoutEntry, BindingType, BlendState, Buffer, BufferBindingType,
+            BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorWrites,
+            CompareFunction, DepthStencilState, Extent3d, Face, LoadOp, Operations, PipelineCache,
+            RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
+            SamplerBindingType, SamplerDescriptor, ShaderStages, SpecializedMeshPipeline,
             SpecializedMeshPipelineError, SpecializedMeshPipelines, StencilFaceState,
             StencilOperation, StencilState, StoreOp, Texture, TextureDescriptor, TextureDimension,
-            TextureFormat, TextureUsages, TextureView,
+            TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
         },
         renderer::{RenderContext, RenderDevice, ViewQuery},
         sync_world::{MainEntity, MainEntityHashSet},
+        texture::GpuImage,
         view::{
             ExtractedView, NoIndirectDrawing, RenderVisibleEntities, RetainedViewEntity, ViewTarget,
         },
@@ -81,9 +87,9 @@ use bevy::{
     shader::Shader,
 };
 
-use crate::components::{AnimeEyebrowOverlay, AnimeHairPart};
+use crate::components::{AnimeEyebrowOverlay, AnimeEyebrowOverlaySettings, AnimeHairPart};
 
-use crate::{AnimeQualityPreset, AnimeRenderSet};
+use crate::{AnimeCharacterMaterial, AnimeQualityPreset, AnimeRenderSet};
 
 use super::stencil::StencilSupport;
 
@@ -98,9 +104,18 @@ pub const ANIME_STENCIL_UNSUPPORTED_DIAGNOSTIC: &str = "ANIME_STENCIL_UNSUPPORTE
 /// `AnimeEyebrowOverlay`.
 pub const EYEBROW_OVERLAY_STENCIL_REFERENCE: u32 = 1;
 
-/// Linear RGBA overlay color returned by `eyebrow_overlay.wesl`. Kept in sync
-/// with the WESL `EYEBROW_OVERLAY_COLOR` constant.
+/// Linear RGBA overlay color returned by `eyebrow_overlay.wesl` when the
+/// entity has no bound `AnimeCharacterMaterial` base-color texture. Kept in
+/// sync with the WESL `EYEBROW_OVERLAY_COLOR` constant.
 pub const ANIME_EYEBROW_OVERLAY_DEBUG_COLOR: [f32; 4] = [0.0, 0.85, 1.0, 0.9];
+
+/// Alpha cutoff applied to the sampled `base_color` texture of textured
+/// eyebrow overlays (`tex.a < cutoff` discards the fragment).
+pub const ANIME_EYEBROW_OVERLAY_ALPHA_CUTOFF: f32 = 0.05;
+
+/// Bind group index used by the lightweight eyebrow overlay material bind
+/// group (texture + sampler + uniform), independent of bindless/non-bindless.
+const EYEBROW_OVERLAY_BIND_GROUP_INDEX: usize = 3;
 
 /// Reverse-Z clear value matching Bevy's `Camera3d` depth convention. Bevy's
 /// 3D pipelines compare depth with `GreaterEqual` and clear to `0.0` (far);
@@ -192,6 +207,7 @@ pub struct EyebrowOverlayPlugin;
 impl Plugin for EyebrowOverlayPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<AnimeEyebrowOverlay>()
+            .register_type::<AnimeEyebrowOverlaySettings>()
             .register_type::<AnimeHairPart>()
             .add_systems(PostUpdate, ensure_eyebrow_no_automatic_batching);
 
@@ -229,6 +245,9 @@ impl Plugin for EyebrowOverlayPlugin {
             .init_gpu_resource::<EyebrowOverlayStencilSupport>()
             .init_gpu_resource::<EyebrowOverlayTargets>()
             .init_gpu_resource::<EyebrowOverlayWarnedCameras>()
+            .init_gpu_resource::<EyebrowOverlayBindGroupLayout>()
+            .init_gpu_resource::<EyebrowOverlayBindGroupResources>()
+            .init_gpu_resource::<EyebrowOverlayBindGroups>()
             .init_gpu_resource::<SpecializedMeshPipelines<EyebrowOverlayPipeline>>()
             .add_systems(
                 RenderStartup,
@@ -236,7 +255,10 @@ impl Plugin for EyebrowOverlayPlugin {
             )
             .add_systems(
                 Render,
-                prepare_eyebrow_overlay_targets.in_set(RenderSystems::PrepareResources),
+                (
+                    prepare_eyebrow_overlay_targets.in_set(RenderSystems::PrepareResources),
+                    prepare_eyebrow_overlay_bind_groups.in_set(RenderSystems::PrepareResources),
+                ),
             )
             .add_systems(
                 ExtractSchedule,
@@ -276,22 +298,87 @@ struct EyebrowMaskInfo {
     writes_stencil: bool,
 }
 
+/// Extracted metadata for an overlay-stage mesh.
+#[derive(Clone, Debug, PartialEq)]
+struct EyebrowOverlayInfo {
+    material_id: Option<AssetId<AnimeCharacterMaterial>>,
+    base_color_id: Option<AssetId<Image>>,
+    opacity: f32,
+    double_sided: bool,
+}
+
+impl Default for EyebrowOverlayInfo {
+    fn default() -> Self {
+        Self {
+            material_id: None,
+            base_color_id: None,
+            opacity: AnimeEyebrowOverlaySettings::default().opacity,
+            double_sided: false,
+        }
+    }
+}
+
 /// Render-world resource holding visible mask-stage entities.
 #[derive(Resource, Default, Deref, DerefMut)]
 struct RenderEyebrowMaskEntities(HashMap<MainEntity, EyebrowMaskInfo>);
 
 /// Render-world resource holding visible overlay entities.
 #[derive(Resource, Default, Deref, DerefMut)]
-struct RenderEyebrowOverlayEntities(MainEntityHashSet);
+struct RenderEyebrowOverlayEntities(HashMap<MainEntity, EyebrowOverlayInfo>);
 
-/// Tracks which main entities are currently binned per view for the mask phase.
+/// Complete cached mask queued state; any field change re-bins the entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EyebrowMaskQueuedState {
+    writes_stencil: bool,
+    pipeline: CachedRenderPipelineId,
+    asset_id: UntypedAssetId,
+}
+
+/// Complete cached overlay queued state; any field change re-bins the entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EyebrowOverlayQueuedState {
+    pipeline: CachedRenderPipelineId,
+    asset_id: UntypedAssetId,
+    material_id: Option<UntypedAssetId>,
+    base_color_id: Option<AssetId<Image>>,
+    double_sided: bool,
+    opacity_bits: u32,
+}
+
+/// Tracks which main entities are currently binned per view for the mask phase
+/// together with their full queued state.
 #[derive(Resource, Default, Deref, DerefMut)]
-struct QueuedEyebrowMaskEntities(HashMap<RetainedViewEntity, MainEntityHashSet>);
+struct QueuedEyebrowMaskEntities(
+    HashMap<RetainedViewEntity, HashMap<MainEntity, EyebrowMaskQueuedState>>,
+);
 
 /// Tracks which main entities are currently binned per view for the overlay
-/// phase.
+/// phase together with their full queued state.
 #[derive(Resource, Default, Deref, DerefMut)]
-struct QueuedEyebrowOverlayEntities(HashMap<RetainedViewEntity, MainEntityHashSet>);
+struct QueuedEyebrowOverlayEntities(
+    HashMap<RetainedViewEntity, HashMap<MainEntity, EyebrowOverlayQueuedState>>,
+);
+
+/// GPU bind group layout for the lightweight eyebrow overlay material group.
+#[derive(Resource, Default)]
+struct EyebrowOverlayBindGroupLayout {
+    layout: Option<BindGroupLayout>,
+}
+
+/// Fallback 1x1 white texture/sampler used when an overlay entity has no
+/// `AnimeCharacterMaterial` base-color texture (debug-color fallback branch).
+#[derive(Resource, Default)]
+struct EyebrowOverlayBindGroupResources {
+    _fallback_texture: Option<Texture>,
+    fallback_view: Option<TextureView>,
+    fallback_sampler: Option<bevy::render::render_resource::Sampler>,
+}
+
+/// Per-frame overlay uniform buffers + bind groups keyed by main entity.
+#[derive(Resource, Default)]
+struct EyebrowOverlayBindGroups {
+    entries: HashMap<MainEntity, (Buffer, BindGroup)>,
+}
 
 /// Render resource carrying the probed depth-stencil capability.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -325,6 +412,46 @@ struct EyebrowOverlayWarnedCameras(HashSet<RetainedViewEntity>);
 struct EyebrowOverlayPipeline {
     mesh_pipeline: MeshPipeline,
     shader: Handle<Shader>,
+    overlay_layout: BindGroupLayoutDescriptor,
+}
+
+fn eyebrow_overlay_bind_group_layout_entries() -> &'static [BindGroupLayoutEntry] {
+    const ENTRIES: [BindGroupLayoutEntry; 3] = [
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ];
+    &ENTRIES
+}
+
+fn eyebrow_overlay_bind_group_layout_descriptor() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "eyebrow_overlay_material_layout",
+        eyebrow_overlay_bind_group_layout_entries(),
+    )
 }
 
 /// Pipeline role within the eyebrow overlay pass.
@@ -346,6 +473,7 @@ struct EyebrowOverlayKey {
     mesh_key: MeshPipelineKey,
     kind: EyebrowPipelineKind,
     stencil_support: StencilSupport,
+    double_sided: bool,
 }
 
 impl SpecializedMeshPipeline for EyebrowOverlayPipeline {
@@ -392,9 +520,18 @@ impl SpecializedMeshPipeline for EyebrowOverlayPipeline {
                         }
                     }
                 }
-                // Force front faces only: back-facing eyebrow meshes are
-                // culled when the camera orbits behind the character.
-                descriptor.primitive.cull_mode = Some(Face::Back);
+                descriptor.set_layout(
+                    EYEBROW_OVERLAY_BIND_GROUP_INDEX,
+                    self.overlay_layout.clone(),
+                );
+                // Single-sided by default so back-facing eyebrow meshes are
+                // culled when the camera orbits behind the character;
+                // double-sided materials/settings render both faces.
+                descriptor.primitive.cull_mode = if key.double_sided {
+                    None
+                } else {
+                    Some(Face::Back)
+                };
             }
         }
 
@@ -589,8 +726,35 @@ type DrawEyebrowOverlay = (
     SetMeshViewBindGroup<0>,
     SetMeshViewBindingArrayBindGroup<1>,
     SetMeshBindGroup<2>,
+    SetEyebrowOverlayBindGroup,
     DrawMesh,
 );
+
+/// Binds the per-entity lightweight overlay material group (texture, sampler,
+/// uniform) at group 3.
+struct SetEyebrowOverlayBindGroup;
+
+impl RenderCommand<EyebrowOverlayPhase> for SetEyebrowOverlayBindGroup {
+    type Param = SRes<EyebrowOverlayBindGroups>;
+    type ViewQuery = ();
+    type ItemQuery = ();
+
+    #[inline]
+    fn render<'w>(
+        item: &EyebrowOverlayPhase,
+        _view: (),
+        _item_query: Option<()>,
+        bind_groups: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let bind_groups = bind_groups.into_inner();
+        let Some((_, bind_group)) = bind_groups.entries.get(&item.representative_entity.1) else {
+            return RenderCommandResult::Skip;
+        };
+        pass.set_bind_group(EYEBROW_OVERLAY_BIND_GROUP_INDEX, bind_group, &[]);
+        RenderCommandResult::Success
+    }
+}
 
 fn init_eyebrow_overlay_pipeline(
     mut commands: Commands,
@@ -598,19 +762,121 @@ fn init_eyebrow_overlay_pipeline(
     render_device: Res<RenderDevice>,
     asset_server: Res<AssetServer>,
     mut support: ResMut<EyebrowOverlayStencilSupport>,
+    mut layout_res: ResMut<EyebrowOverlayBindGroupLayout>,
+    mut resources: ResMut<EyebrowOverlayBindGroupResources>,
 ) {
     support.0 = StencilSupport::probe_render_device(&render_device);
     let shader = asset_server.load(ANIME_EYEBROW_SHADER_PATH);
+    let overlay_layout = eyebrow_overlay_bind_group_layout_descriptor();
+    let layout = render_device
+        .create_bind_group_layout(overlay_layout.label.as_ref(), &overlay_layout.entries);
+    layout_res.layout = Some(layout);
+    let fallback_texture = render_device.create_texture(&TextureDescriptor {
+        label: Some("eyebrow_overlay_fallback_texture"),
+        size: Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8UnormSrgb,
+        usage: TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let fallback_view = fallback_texture.create_view(&Default::default());
+    let fallback_sampler = render_device.create_sampler(&SamplerDescriptor::default());
+    resources._fallback_texture = Some(fallback_texture);
+    resources.fallback_view = Some(fallback_view);
+    resources.fallback_sampler = Some(fallback_sampler);
     commands.insert_resource(EyebrowOverlayPipeline {
         mesh_pipeline: mesh_pipeline.clone(),
         shader,
+        overlay_layout,
     });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_eyebrow_overlay_bind_groups(
+    render_device: Res<RenderDevice>,
+    overlay_entities: Res<RenderEyebrowOverlayEntities>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
+    layout: Res<EyebrowOverlayBindGroupLayout>,
+    resources: Res<EyebrowOverlayBindGroupResources>,
+    mut bind_groups: ResMut<EyebrowOverlayBindGroups>,
+) {
+    bind_groups.entries.clear();
+    let Some(layout) = layout.layout.as_ref() else {
+        return;
+    };
+    let (Some(fallback_view), Some(fallback_sampler)) = (
+        resources.fallback_view.as_ref(),
+        resources.fallback_sampler.as_ref(),
+    ) else {
+        return;
+    };
+
+    for (&main_entity, info) in overlay_entities.iter() {
+        let texture_source = info
+            .base_color_id
+            .and_then(|id| gpu_images.get(id))
+            .map(|image| (&image.texture_view, &image.sampler));
+        let (texture_view, sampler, has_texture) = match texture_source {
+            Some((view, sampler)) => (view, sampler, 1.0_f32),
+            None => (fallback_view, fallback_sampler, 0.0_f32),
+        };
+        let opacity = if info.opacity.is_finite() {
+            info.opacity.clamp(0.0, 1.0)
+        } else {
+            AnimeEyebrowOverlaySettings::default().opacity
+        };
+        let params = [
+            has_texture,
+            opacity,
+            ANIME_EYEBROW_OVERLAY_ALPHA_CUTOFF,
+            0.0_f32,
+        ];
+        let mut bytes = Vec::with_capacity(16);
+        for value in params {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("eyebrow_overlay_uniform"),
+            contents: &bytes,
+            usage: BufferUsages::UNIFORM,
+        });
+        let bind_group = render_device.create_bind_group(
+            "eyebrow_overlay_material_bind_group",
+            layout,
+            &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: bevy::render::render_resource::BindingResource::TextureView(
+                        texture_view,
+                    ),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: bevy::render::render_resource::BindingResource::Sampler(sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+            ],
+        );
+        bind_groups
+            .entries
+            .insert(main_entity, (buffer, bind_group));
+    }
 }
 
 #[allow(clippy::type_complexity)]
 fn extract_eyebrow_overlay_entities(
     mut mask_entities: ResMut<RenderEyebrowMaskEntities>,
     mut overlay_entities: ResMut<RenderEyebrowOverlayEntities>,
+    materials: Option<Extract<Res<Assets<AnimeCharacterMaterial>>>>,
     query: Extract<
         Query<
             (
@@ -618,6 +884,8 @@ fn extract_eyebrow_overlay_entities(
                 &ViewVisibility,
                 Has<AnimeHairPart>,
                 Has<AnimeEyebrowOverlay>,
+                Option<&MeshMaterial3d<AnimeCharacterMaterial>>,
+                Option<&AnimeEyebrowOverlaySettings>,
             ),
             With<Mesh3d>,
         >,
@@ -625,11 +893,28 @@ fn extract_eyebrow_overlay_entities(
 ) {
     mask_entities.clear();
     overlay_entities.clear();
-    for (entity, visibility, has_hair, has_overlay) in &query {
+    let material_assets: Option<&Assets<AnimeCharacterMaterial>> =
+        materials.as_deref().map(|assets| &**assets);
+    for (entity, visibility, has_hair, has_overlay, character_material, settings) in &query {
         let visible = visibility.get();
         let main_entity = MainEntity::from(entity);
         if eyebrow_overlay_entity_selected(visible, has_overlay) {
-            overlay_entities.insert(main_entity);
+            let material_asset = character_material
+                .and_then(|handle| material_assets.and_then(|assets| assets.get(&handle.0)));
+            let material_id = character_material.map(|handle| handle.0.id());
+            let base_color_id = material_asset.map(|material| material.base_color.id());
+            let inherited_double_sided =
+                material_asset.is_some_and(|material| material.double_sided);
+            let settings = settings.copied().unwrap_or_default();
+            overlay_entities.insert(
+                main_entity,
+                EyebrowOverlayInfo {
+                    material_id,
+                    base_color_id,
+                    opacity: settings.opacity,
+                    double_sided: settings.double_sided || inherited_double_sided,
+                },
+            );
         } else if eyebrow_mask_entity_selected(visible, has_overlay) {
             mask_entities.insert(
                 main_entity,
@@ -817,22 +1102,27 @@ fn queue_eyebrow_mask_meshes(
         let previous = queued_entities
             .entry(view.retained_view_entity)
             .or_default();
-        let previous_snapshot: Vec<MainEntity> = previous.iter().copied().collect();
-        for main_entity in previous_snapshot {
-            if !visible_mask_entities
+        let previous_snapshot: Vec<(MainEntity, EyebrowMaskQueuedState)> = previous
+            .iter()
+            .map(|(&entity, &state)| (entity, state))
+            .collect();
+        for (main_entity, previous_state) in previous_snapshot {
+            let current_info = visible_mask_entities
                 .iter()
-                .any(|&(_, visible, _)| visible == main_entity)
+                .find(|&&(_, visible, _)| visible == main_entity)
+                .map(|&(_, _, info)| info);
+            // If the entity vanished or its extracted metadata changed
+            // (`writes_stencil`), re-specialize and compare below.
+            if let Some(info) = current_info
+                && info.writes_stencil == previous_state.writes_stencil
             {
-                phase.remove(main_entity);
-                previous.remove(&main_entity);
+                continue;
             }
+            phase.remove(main_entity);
+            previous.remove(&main_entity);
         }
 
         for (render_entity, main_entity, info) in visible_mask_entities {
-            if previous.contains(&main_entity) {
-                continue;
-            }
-
             let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity)
             else {
                 continue;
@@ -854,6 +1144,7 @@ fn queue_eyebrow_mask_meshes(
                 mesh_key,
                 kind,
                 stencil_support: support.0,
+                double_sided: false,
             };
 
             let pipeline_id = match pipelines.specialize(
@@ -868,6 +1159,17 @@ fn queue_eyebrow_mask_meshes(
                     continue;
                 }
             };
+            let new_state = EyebrowMaskQueuedState {
+                writes_stencil: info.writes_stencil,
+                pipeline: pipeline_id,
+                asset_id: mesh_instance.mesh_asset_id().untyped(),
+            };
+            if previous.get(&main_entity) == Some(&new_state) {
+                continue;
+            }
+            if previous.contains_key(&main_entity) {
+                phase.remove(main_entity);
+            }
 
             phase.add(
                 EyebrowOverlayBatchSetKey {
@@ -885,7 +1187,7 @@ fn queue_eyebrow_mask_meshes(
                 // state and must never be merged across draws.
                 BinnedRenderPhaseType::mesh(false, &gpu_preprocessing_support),
             );
-            previous.insert(main_entity);
+            previous.insert(main_entity, new_state);
         }
     }
 
@@ -929,7 +1231,7 @@ fn queue_eyebrow_overlay_meshes(
             continue;
         };
 
-        let visible_overlay_entities: Vec<(Entity, MainEntity)> = mesh_class
+        let visible_overlay_entities: Vec<(Entity, MainEntity, EyebrowOverlayInfo)> = mesh_class
             .entities_cpu_culling
             .iter()
             .copied()
@@ -939,28 +1241,35 @@ fn queue_eyebrow_overlay_meshes(
                     .iter()
                     .map(|(&main_entity, &render_entity)| (render_entity, main_entity)),
             )
-            .filter(|&(_, main_entity)| overlay_entities.contains(&main_entity))
+            .filter_map(|(render_entity, main_entity)| {
+                overlay_entities
+                    .get(&main_entity)
+                    .cloned()
+                    .map(|info| (render_entity, main_entity, info))
+            })
             .collect();
 
         let previous = queued_entities
             .entry(view.retained_view_entity)
             .or_default();
-        let previous_snapshot: Vec<MainEntity> = previous.iter().copied().collect();
+        let previous_snapshot: Vec<MainEntity> = previous.keys().copied().collect();
         for main_entity in previous_snapshot {
-            if !visible_overlay_entities
-                .iter()
-                .any(|&(_, visible)| visible == main_entity)
-            {
+            let unchanged = visible_overlay_entities.iter().any(|(_, visible, info)| {
+                *visible == main_entity
+                    && previous.get(&main_entity).is_some_and(|state| {
+                        state.material_id == info.material_id.map(|id| id.untyped())
+                            && state.base_color_id == info.base_color_id
+                            && state.double_sided == info.double_sided
+                            && state.opacity_bits == info.opacity.to_bits()
+                    })
+            });
+            if !unchanged {
                 phase.remove(main_entity);
                 previous.remove(&main_entity);
             }
         }
 
-        for (render_entity, main_entity) in visible_overlay_entities {
-            if previous.contains(&main_entity) {
-                continue;
-            }
-
+        for (render_entity, main_entity, info) in visible_overlay_entities {
             let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity)
             else {
                 continue;
@@ -977,6 +1286,7 @@ fn queue_eyebrow_overlay_meshes(
                 mesh_key,
                 kind: EyebrowPipelineKind::Overlay,
                 stencil_support: support.0,
+                double_sided: info.double_sided,
             };
 
             let pipeline_id = match pipelines.specialize(
@@ -991,6 +1301,20 @@ fn queue_eyebrow_overlay_meshes(
                     continue;
                 }
             };
+            let new_state = EyebrowOverlayQueuedState {
+                pipeline: pipeline_id,
+                asset_id: mesh_instance.mesh_asset_id().untyped(),
+                material_id: info.material_id.map(|id| id.untyped()),
+                base_color_id: info.base_color_id,
+                double_sided: info.double_sided,
+                opacity_bits: info.opacity.to_bits(),
+            };
+            if previous.get(&main_entity) == Some(&new_state) {
+                continue;
+            }
+            if previous.contains_key(&main_entity) {
+                phase.remove(main_entity);
+            }
 
             phase.add(
                 EyebrowOverlayBatchSetKey {
@@ -1005,7 +1329,7 @@ fn queue_eyebrow_overlay_meshes(
                 mesh_instance.current_uniform_index,
                 BinnedRenderPhaseType::mesh(false, &gpu_preprocessing_support),
             );
-            previous.insert(main_entity);
+            previous.insert(main_entity, new_state);
         }
     }
 

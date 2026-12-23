@@ -9,8 +9,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::{
-    AnimeMaterialConfig, AnimeMaterialKind, AnimePreset, AnimeTextureSlot, ChannelSwizzle,
-    PackedMapBRole, SwizzleChannel,
+    AnimeAlphaMode, AnimeMaterialConfig, AnimeMaterialKind, AnimePreset, AnimeTextureSlot,
+    ChannelSwizzle, PackedMapBRole, SwizzleChannel,
 };
 
 use super::diagnostics::{
@@ -38,10 +38,12 @@ pub const MATERIAL_SLOT_KEYS: [&str; 6] = [
     "matcap_array",
 ];
 
-/// Config field names in canonical order. The final three fields are optional
-/// extensions with backward-compatible defaults: `hair_shininess = 16.0`,
-/// `face_shadow_day_tint = None`, `face_shadow_night_tint = None`.
-pub const MATERIAL_CONFIG_FIELDS: [&str; 12] = [
+/// Config field names in canonical order. The trailing fields are optional
+/// backward-compatible extensions: `hair_shininess = 16.0`,
+/// `face_shadow_day_tint = None`, `face_shadow_night_tint = None`,
+/// `alpha_mode = Opaque`, `alpha_multiplier = 1.0` (plus the manifest-only
+/// `alpha_cutoff` convenience input folded into `AnimeAlphaMode::Mask`).
+pub const MATERIAL_CONFIG_FIELDS: [&str; 15] = [
     "swizzle_packed_map_a",
     "swizzle_packed_map_b",
     "packed_map_b_role",
@@ -54,6 +56,9 @@ pub const MATERIAL_CONFIG_FIELDS: [&str; 12] = [
     "hair_shininess",
     "face_shadow_day_tint",
     "face_shadow_night_tint",
+    "alpha_mode",
+    "alpha_multiplier",
+    "alpha_cutoff",
 ];
 
 /// Allowed texture `role` strings (`docs/asset_spec.md` §9.2).
@@ -1886,6 +1891,50 @@ fn parse_material_config_inner(
             } else {
                 config.face_shadow_night_tint = Some(rgb);
             }
+        }
+    }
+
+    // Optional alpha_mode / alpha_multiplier / alpha_cutoff.
+    if let Some(token) = value.get("alpha_multiplier") {
+        match token.as_f64() {
+            Some(number) if number.is_finite() && (number as f32).is_finite() => {
+                config.alpha_multiplier = number as f32;
+            }
+            _ => collector.push(
+                AssetDiagnosticCode::InvalidConfig,
+                None,
+                "config: field `alpha_multiplier` must be a finite number",
+            ),
+        }
+    }
+    let mut alpha_cutoff = AnimeAlphaMode::DEFAULT_CUTOFF;
+    if let Some(token) = value.get("alpha_cutoff") {
+        match token.as_f64() {
+            Some(number) if number.is_finite() && (number as f32).is_finite() => {
+                alpha_cutoff = number as f32;
+            }
+            _ => collector.push(
+                AssetDiagnosticCode::InvalidConfig,
+                None,
+                "config: field `alpha_cutoff` must be a finite number",
+            ),
+        }
+    }
+    if let Some(token) = value.get("alpha_mode") {
+        match token.as_str() {
+            Some("Opaque") => config.alpha_mode = AnimeAlphaMode::Opaque,
+            Some("Blend") => config.alpha_mode = AnimeAlphaMode::Blend,
+            Some("Mask") => config.alpha_mode = AnimeAlphaMode::Mask(alpha_cutoff),
+            Some(other) => collector.push(
+                AssetDiagnosticCode::InvalidConfig,
+                None,
+                format!("config: invalid `alpha_mode` `{other}`"),
+            ),
+            None => collector.push(
+                AssetDiagnosticCode::InvalidConfig,
+                None,
+                "config: field `alpha_mode` must be a string",
+            ),
         }
     }
 

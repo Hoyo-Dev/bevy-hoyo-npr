@@ -188,9 +188,12 @@ impl AnimeMaterialKey {
     /// participates in pipeline specialization and is intentionally not part
     /// of the WESL shader-def table.
     pub const DOUBLE_SIDED: Self = Self(1 << 8);
+    /// Alpha-mask discard branch is active (`AlphaMode::Mask`). Enables the
+    /// `MAY_DISCARD` shader-def in both prepass and main pass.
+    pub const MAY_DISCARD: Self = Self(1 << 9);
 
     /// Bits reserved for future integration issues.
-    const RESERVED_MASK: u32 = !0x1FF;
+    const RESERVED_MASK: u32 = !0x3FF;
     /// Preset bits (0 and 1).
     const PRESET_MASK: u32 = Self::GENSHIN_CLASSIC.0 | Self::ZZZ_HYBRID_PBR.0;
 
@@ -293,6 +296,9 @@ impl AnimeMaterialKey {
         if double_sided {
             key = Self(key.0 | Self::DOUBLE_SIDED.0);
         }
+        if config.alpha_mode.uses_mask_discard() {
+            key = Self(key.0 | Self::MAY_DISCARD.0);
+        }
         key
     }
 }
@@ -303,8 +309,9 @@ impl Default for AnimeMaterialKey {
     }
 }
 
-/// Same-name WESL shader-def mapping table (bit order matches ADR §3.2).
-pub const SHADER_DEF_TABLE: [(&str, AnimeMaterialKey); 8] = [
+/// Same-name WESL shader-def mapping table (bit order matches ADR §3.2, with
+/// `MAY_DISCARD` appended at bit 9 after the pipeline-only `DOUBLE_SIDED` bit).
+pub const SHADER_DEF_TABLE: [(&str, AnimeMaterialKey); 9] = [
     ("PRESET_GENSHIN", AnimeMaterialKey::GENSHIN_CLASSIC),
     ("PRESET_ZZZ", AnimeMaterialKey::ZZZ_HYBRID_PBR),
     ("HAS_NORMAL_MAP", AnimeMaterialKey::HAS_NORMAL_MAP),
@@ -316,6 +323,7 @@ pub const SHADER_DEF_TABLE: [(&str, AnimeMaterialKey); 8] = [
         AnimeMaterialKey::DEPTH_EDGE_LIGHT_ENABLED,
     ),
     ("HAIR_SHADOW_ENABLED", AnimeMaterialKey::HAIR_SHADOW_ENABLED),
+    ("MAY_DISCARD", AnimeMaterialKey::MAY_DISCARD),
 ];
 
 impl AnimeMaterialKey {
@@ -359,6 +367,10 @@ mod tests {
         );
         assert!(
             AnimeMaterialKey::from_bits(AnimeMaterialKey::GENSHIN_CLASSIC.bits() | (1 << 9))
+                .is_some()
+        );
+        assert!(
+            AnimeMaterialKey::from_bits(AnimeMaterialKey::GENSHIN_CLASSIC.bits() | (1 << 10))
                 .is_none()
         );
         assert_eq!(
@@ -388,7 +400,7 @@ mod tests {
             assert_eq!(bits & key.bits(), 0, "bit collision for {name}");
             bits |= key.bits();
         }
-        assert_eq!(bits, 0xFF);
+        assert_eq!(bits, 0x2FF);
         let names: Vec<&str> = AnimeMaterialKey::ZZZ_HYBRID_PBR
             .with_prepass()
             .shader_def_names()
