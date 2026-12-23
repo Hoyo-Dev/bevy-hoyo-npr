@@ -33,6 +33,46 @@ pub const SAMPLER_SLOT_COUNT: usize = 6;
 /// Logical embedded asset path of the material WESL shader.
 pub const ANIME_MATERIAL_SHADER_PATH: &str = "embedded://bevy_hoyo_npr/shaders/anime_material.wesl";
 
+/// Decode one sRGB-encoded channel in `[0, 1]` to Linear RGB.
+///
+/// Uses the standard piecewise sRGB transfer function
+/// (`c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055)^2.4`). Inputs are clamped
+/// to `[0, 1]` first so out-of-range or non-finite values stay safe.
+pub fn srgb_to_linear_channel(channel: f32) -> f32 {
+    let c = if channel.is_finite() {
+        channel.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Decode an sRGB-encoded RGB triple to Linear RGB.
+pub fn srgb_to_linear_rgb(rgb: [f32; 3]) -> [f32; 3] {
+    [
+        srgb_to_linear_channel(rgb[0]),
+        srgb_to_linear_channel(rgb[1]),
+        srgb_to_linear_channel(rgb[2]),
+    ]
+}
+
+/// Multiply every Linear RGB palette entry by a uniform `darken` factor
+/// (e.g. `0.72` to approximate Blender's outline ambient/lit darkening).
+///
+/// Non-finite `darken` values fall back to `1.0`. Negative factors clamp to 0.
+pub fn outline_palette_darken(palette: [[f32; 3]; 5], darken: f32) -> [[f32; 3]; 5] {
+    let factor = if darken.is_finite() {
+        darken.max(0.0)
+    } else {
+        1.0
+    };
+    palette.map(|color| [color[0] * factor, color[1] * factor, color[2] * factor])
+}
+
 /// Uniform payload bound at `@binding(0)` of the material bind group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimeMaterialUniform {
@@ -52,8 +92,18 @@ pub struct AnimeMaterialUniform {
     pub packed_map_b_role: u32,
     /// Genshin Ramp shadow range.
     pub ramp_shadow_range: f32,
-    /// Reserved, always zero.
+    /// Runtime day/night weight in `.x` (mirrored from [`AnimeDayNight`] by
+    /// `sync_day_night_weight`); `.y` and `.z` stay zero.
     pub reserved: [f32; 3],
+    /// Analytic hair highlight exponent (`config.hair_shininess`, `<= 0.0`
+    /// falls back to `16.0` in the shader).
+    pub hair_shininess: f32,
+    /// Linear RGB `Face` day shadow tint plus `.w` enable flag (`1.0` when
+    /// `config.face_shadow_day_tint` is `Some`, else `0.0`).
+    pub face_shadow_day: [f32; 4],
+    /// Linear RGB `Face` night shadow tint plus `.w` enable flag (`1.0` when
+    /// `config.face_shadow_night_tint` is `Some`, else `0.0`).
+    pub face_shadow_night: [f32; 4],
 }
 
 /// GPU wire layout matching the WGSL `AnimeMaterialUniform` struct.
@@ -68,6 +118,9 @@ struct AnimeMaterialUniformGpu {
     packed_map_b_role: u32,
     ramp_shadow_range: f32,
     reserved: Vec3,
+    hair_shininess: f32,
+    face_shadow_day: Vec4,
+    face_shadow_night: Vec4,
 }
 
 impl AnimeMaterialUniform {
@@ -83,6 +136,9 @@ impl AnimeMaterialUniform {
             packed_map_b_role: self.packed_map_b_role,
             ramp_shadow_range: self.ramp_shadow_range,
             reserved: Vec3::from_array(self.reserved),
+            hair_shininess: self.hair_shininess,
+            face_shadow_day: Vec4::from_array(self.face_shadow_day),
+            face_shadow_night: Vec4::from_array(self.face_shadow_night),
         }
     }
 
@@ -98,6 +154,9 @@ impl AnimeMaterialUniform {
             packed_map_b_role: gpu.packed_map_b_role,
             ramp_shadow_range: gpu.ramp_shadow_range,
             reserved: gpu.reserved.to_array(),
+            hair_shininess: gpu.hair_shininess,
+            face_shadow_day: gpu.face_shadow_day.to_array(),
+            face_shadow_night: gpu.face_shadow_night.to_array(),
         }
     }
 }
@@ -107,7 +166,7 @@ impl AnimeMaterialUniform {
 // Encoding/decoding is delegated to `AnimeMaterialUniformGpu` so the uniform
 // layout satisfies WGSL's 16-byte stride rule for uniform buffers.
 impl bevy::render::render_resource::ShaderType for AnimeMaterialUniform {
-    type ExtraMetadata = bevy::render::render_resource::encase::private::StructMetadata<9>;
+    type ExtraMetadata = bevy::render::render_resource::encase::private::StructMetadata<12>;
     const METADATA: bevy::render::render_resource::encase::private::Metadata<Self::ExtraMetadata> =
         <AnimeMaterialUniformGpu as bevy::render::render_resource::ShaderType>::METADATA;
     const UNIFORM_COMPAT_ASSERT: fn() =
@@ -153,6 +212,10 @@ impl bevy::render::render_resource::encase::private::CreateFrom for AnimeMateria
 impl AnimeMaterialUniform {
     /// Pack `config` and material feature `flags` into the uniform layout.
     pub fn from_config(config: &AnimeMaterialConfig, flags: u32) -> Self {
+        let pack_tint = |tint: Option<[f32; 3]>| match tint {
+            Some(rgb) => [rgb[0], rgb[1], rgb[2], 1.0],
+            None => [1.0, 1.0, 1.0, 0.0],
+        };
         Self {
             material_kind: config.material_kind.code(),
             flags: flags & 0xFF,
@@ -173,6 +236,13 @@ impl AnimeMaterialUniform {
             packed_map_b_role: config.packed_map_b_role.code(),
             ramp_shadow_range: config.ramp_shadow_range,
             reserved: [0.0; 3],
+            hair_shininess: if config.hair_shininess.is_finite() && config.hair_shininess > 0.0 {
+                config.hair_shininess
+            } else {
+                16.0
+            },
+            face_shadow_day: pack_tint(config.face_shadow_day_tint),
+            face_shadow_night: pack_tint(config.face_shadow_night_tint),
         }
     }
 }
@@ -191,6 +261,29 @@ impl Default for AnimeMaterialUniform {
 /// This does not extend `StandardMaterial`; the layout is frozen by
 /// `docs/architecture.md` §3.3 with six texture bindings (1, 3, 5, 7, 9, 11)
 /// and six sampler bindings (2, 4, 6, 8, 10, 12).
+///
+/// # `HairSpec` channel semantics and Blender mapping
+///
+/// `packed_map_b` (`PackedMapBRole::HairSpec`) stores `R` = primary lobe mask
+/// (neutral `1.0`), `G` = tangent shift (neutral `0.5`, shader uses `G - 0.5`)
+/// and `B` = secondary lobe mask (neutral `0.5`). Overall strength is
+/// `specular_color.rgb * specular_intensity * LightMap.r`; width is
+/// `config.hair_shininess`. Blender PrimoToon mapping: `SP Color` →
+/// `config.specular_color` (sRGB → Linear if needed), `SP Multiplier × MT
+/// Specular Scale` → `config.specular_intensity`, `SP Shininess` →
+/// `config.hair_shininess` (default `16.0`, Blender `5.4` for the wide soft
+/// band), `HairSpec.R = 1.0` / `G = 0.5` / `B = 0.5` for the neutral channel
+/// payload.
+///
+/// # Outline palette color space
+///
+/// `outline_palette` is **Linear RGB** and is written straight to the linear
+/// render target by `anime_outline.wesl` (no runtime conversion or darkening).
+/// Blender outline swatches are sRGB display values: use
+/// [`Self::with_outline_palette_srgb`] for a pure sRGB → Linear decode, or
+/// [`Self::with_outline_palette_srgb_scaled`] to also apply a lighting
+/// darkening factor (e.g. `0.72`). The conversion happens once on the CPU at
+/// construction time, so there is no extra uniform or binding.
 ///
 /// Bevy 0.20 bindless adaptation (PERF-01): the two uniforms are declared at
 /// struct level with `#[data]` so `#[bindless]` can promote them to data buffer
@@ -235,8 +328,12 @@ pub struct AnimeCharacterMaterial {
     /// keeps the default single-sided `Some(Face::Back)` culling). glTF
     /// conversion copies the source material's `doubleSided` flag here.
     pub double_sided: bool,
-    /// Optional per-material five-zone Genshin outline palette override. Use
-    /// [`AnimeCharacterMaterial::with_outline_palette`] to set it.
+    /// Optional per-material five-zone Genshin outline palette override in
+    /// **Linear RGB** (passed through to the shader unchanged). Use
+    /// [`AnimeCharacterMaterial::with_outline_palette`] for Linear values, or
+    /// [`AnimeCharacterMaterial::with_outline_palette_srgb`] /
+    /// [`AnimeCharacterMaterial::with_outline_palette_srgb_scaled`] to convert
+    /// Blender sRGB swatches on the CPU at construction time.
     pub outline_palette: Option<[[f32; 3]; 5]>,
 }
 
@@ -286,9 +383,32 @@ impl AnimeCharacterMaterial {
     }
 
     /// Set an optional per-material Genshin five-zone outline palette
-    /// override. `None` keeps the built-in [`crate::GENSHIN_OUTLINE_PALETTE`].
+    /// override in **Linear RGB**. `None` keeps the built-in
+    /// [`crate::GENSHIN_OUTLINE_PALETTE`]. Values are passed straight to the
+    /// shader without conversion; if your palette comes from an sRGB UI or
+    /// Blender color picker, use [`Self::with_outline_palette_srgb`] or
+    /// [`Self::with_outline_palette_srgb_scaled`] instead.
     pub fn with_outline_palette(mut self, palette: Option<[[f32; 3]; 5]>) -> Self {
         self.outline_palette = palette;
+        self
+    }
+
+    /// Set the Genshin outline palette from **sRGB** values, decoding each
+    /// entry to Linear RGB on the CPU at construction time.
+    ///
+    /// Use this for Blender outline swatch values; the shader still writes the
+    /// stored Linear palette directly with no runtime darkening. Combine with
+    /// [`Self::with_outline_palette_srgb_scaled`] for a lighting darken factor.
+    pub fn with_outline_palette_srgb(self, palette: [[f32; 3]; 5]) -> Self {
+        self.with_outline_palette(Some(palette.map(srgb_to_linear_rgb)))
+    }
+
+    /// Set the Genshin outline palette from **sRGB** values, decoding each
+    /// entry to Linear RGB and multiplying by `darken` (e.g. `0.72` to
+    /// approximate Blender's outline ambient/lit darkening).
+    pub fn with_outline_palette_srgb_scaled(mut self, palette: [[f32; 3]; 5], darken: f32) -> Self {
+        let linear = outline_palette_darken(palette.map(srgb_to_linear_rgb), darken);
+        self.outline_palette = Some(linear);
         self
     }
 
@@ -549,6 +669,9 @@ mod tests {
             matcap_tint: [0.4, 0.5, 0.6],
             matcap_layers: 6,
             ramp_shadow_range: 0.35,
+            hair_shininess: 5.4,
+            face_shadow_day_tint: Some([0.9765, 0.8027, 0.8027]),
+            face_shadow_night_tint: Some([0.9118, 0.7844, 0.7844]),
         };
         let uniform = AnimeMaterialUniform::from_config(&config, 0x1AB);
         assert_eq!(uniform.material_kind, 2, "Hair encodes to 2");
@@ -560,6 +683,67 @@ mod tests {
         assert_eq!(uniform.packed_map_b_role, 4, "Mix0 encodes to 4");
         assert_eq!(uniform.ramp_shadow_range, 0.35);
         assert_eq!(uniform.reserved, [0.0; 3]);
+        assert_eq!(uniform.hair_shininess, 5.4);
+        assert_eq!(
+            uniform.face_shadow_day,
+            [0.9765, 0.8027, 0.8027, 1.0],
+            "day tint packs enabled flag into .w"
+        );
+        assert_eq!(
+            uniform.face_shadow_night,
+            [0.9118, 0.7844, 0.7844, 1.0],
+            "night tint packs enabled flag into .w"
+        );
+    }
+
+    #[test]
+    fn hair_shininess_falls_back_to_default_when_non_positive_or_non_finite() {
+        let config = AnimeMaterialConfig {
+            hair_shininess: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            AnimeMaterialUniform::from_config(&config, 0).hair_shininess,
+            16.0
+        );
+        let config = AnimeMaterialConfig {
+            hair_shininess: -3.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            AnimeMaterialUniform::from_config(&config, 0).hair_shininess,
+            16.0
+        );
+        let config = AnimeMaterialConfig {
+            hair_shininess: f32::NAN,
+            ..Default::default()
+        };
+        assert_eq!(
+            AnimeMaterialUniform::from_config(&config, 0).hair_shininess,
+            16.0
+        );
+        let config = AnimeMaterialConfig {
+            hair_shininess: 5.4,
+            ..Default::default()
+        };
+        assert_eq!(
+            AnimeMaterialUniform::from_config(&config, 0).hair_shininess,
+            5.4
+        );
+    }
+
+    #[test]
+    fn face_shadow_tints_pack_disabled_flags_by_default() {
+        let uniform = AnimeMaterialUniform::default();
+        assert_eq!(uniform.face_shadow_day, [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(uniform.face_shadow_night, [1.0, 1.0, 1.0, 0.0]);
+        let config = AnimeMaterialConfig {
+            face_shadow_night_tint: Some([0.25, 0.5, 0.75]),
+            ..Default::default()
+        };
+        let uniform = AnimeMaterialUniform::from_config(&config, 0);
+        assert_eq!(uniform.face_shadow_day, [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(uniform.face_shadow_night, [0.25, 0.5, 0.75, 1.0]);
     }
 
     #[test]
@@ -579,6 +763,9 @@ mod tests {
         assert_eq!(uniform.packed_map_b_role, 0);
         assert_eq!(uniform.ramp_shadow_range, 0.5);
         assert_eq!(uniform.reserved, [0.0; 3]);
+        assert_eq!(uniform.hair_shininess, 16.0);
+        assert_eq!(uniform.face_shadow_day, [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(uniform.face_shadow_night, [1.0, 1.0, 1.0, 0.0]);
     }
 
     #[test]
@@ -599,11 +786,19 @@ mod tests {
         assert_eq!(gpu.flags, 0b1010_0101);
         assert_eq!(gpu.specular_color, Vec4::from_array(uniform.specular_color));
         assert_eq!(
+            gpu.face_shadow_day,
+            Vec4::from_array(uniform.face_shadow_day)
+        );
+        assert_eq!(
+            gpu.face_shadow_night,
+            Vec4::from_array(uniform.face_shadow_night)
+        );
+        assert_eq!(
             AnimeMaterialUniform::from_gpu(gpu),
             uniform,
             "GPU wire conversion must be lossless"
         );
-        assert_eq!(uniform.size().get(), 112);
+        assert_eq!(uniform.size().get(), 144);
     }
 
     #[test]
@@ -776,6 +971,51 @@ mod tests {
         let with_palette = double.clone().with_outline_palette(Some(palette));
         assert_eq!(with_palette.outline_palette, Some(palette));
         assert_eq!(with_palette.key(), double.key());
+    }
+
+    #[test]
+    fn outline_palette_srgb_helpers_decode_and_scale_on_cpu() {
+        // Standard sRGB endpoints and mid-gray.
+        assert_eq!(srgb_to_linear_channel(0.0), 0.0);
+        assert_eq!(srgb_to_linear_channel(1.0), 1.0);
+        assert!((srgb_to_linear_channel(0.5) - 0.21404114).abs() < 1e-5);
+        // Linear segment below 0.04045 stays proportional.
+        assert!((srgb_to_linear_channel(0.02) - 0.02 / 12.92).abs() < 1e-7);
+        // Clamping/non-finite safety.
+        assert_eq!(srgb_to_linear_channel(-1.0), 0.0);
+        assert_eq!(srgb_to_linear_channel(f32::NAN), 0.0);
+        assert_eq!(
+            srgb_to_linear_rgb([0.5956, 0.3153, 0.3153]),
+            [
+                srgb_to_linear_channel(0.5956),
+                srgb_to_linear_channel(0.3153),
+                srgb_to_linear_channel(0.3153),
+            ]
+        );
+        assert_eq!(
+            outline_palette_darken([[1.0, 0.5, 0.25]; 5], 0.72),
+            [[0.72, 0.36, 0.18]; 5]
+        );
+        assert_eq!(
+            outline_palette_darken([[1.0, 0.5, 0.25]; 5], f32::NAN),
+            [[1.0, 0.5, 0.25]; 5]
+        );
+
+        let srgb = [0.5956_f32, 0.3153, 0.3153];
+        let material = sample_material(AnimePreset::GenshinClassic, AnimeMaterialConfig::default())
+            .with_outline_palette_srgb([srgb; 5]);
+        let expected = srgb_to_linear_rgb(srgb);
+        assert_eq!(material.outline_palette, Some([expected; 5]));
+        assert_eq!(material.key(), material.key());
+
+        let scaled = sample_material(AnimePreset::GenshinClassic, AnimeMaterialConfig::default())
+            .with_outline_palette_srgb_scaled([srgb; 5], 0.72);
+        let expected_scaled = [expected[0] * 0.72, expected[1] * 0.72, expected[2] * 0.72];
+        assert_eq!(scaled.outline_palette, Some([expected_scaled; 5]));
+        assert!(
+            expected_scaled[0] < expected[0],
+            "darken factor must reduce linear palette brightness"
+        );
     }
 
     #[test]

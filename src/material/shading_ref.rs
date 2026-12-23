@@ -32,14 +32,62 @@ pub const RAMP_SHADOW_RANGE_BIAS: f32 = 0.003;
 pub const MIX0_THRESHOLD: f32 = 0.2;
 /// Genshin hard-edge Blinn-Phong shininess exponent (matches `anime_material.wesl`).
 pub const GENSHIN_SPEC_SHININESS: f32 = 32.0;
-/// Genshin analytic hair highlight exponent (matches `anime_material.wesl`).
+/// Default Genshin analytic hair highlight exponent (matches
+/// `anime_material.wesl` and `AnimeMaterialConfig::default().hair_shininess`).
+///
+/// The runtime exponent comes from `AnimeMaterialUniform.hair_shininess`; this
+/// constant is the fallback used when that value is `<= 0.0` or non-finite.
 pub const GENSHIN_HAIR_SHININESS: f32 = 16.0;
 /// MetalMap diffuse gain: `MetalMap.G = 0.5` maps to a neutral multiplier of `1.0`.
 pub const GENSHIN_METAL_DIFFUSE_GAIN: f32 = 2.0;
 /// MetalMap view-space UV offset scale (matches `anime_material.wesl`).
 pub const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
-/// ZZZ analytic hair highlight exponent (matches `anime_material.wesl`).
+/// Default ZZZ analytic hair highlight exponent (matches
+/// `anime_material.wesl`). Runtime value comes from
+/// `AnimeMaterialUniform.hair_shininess` with the same `<= 0.0` fallback.
 pub const ZZZ_HAIR_SHININESS: f32 = 16.0;
+
+/// Resolve `config.hair_shininess` into the effective analytic exponent.
+///
+/// Non-finite or `<= 0.0` values fall back to [`GENSHIN_HAIR_SHININESS`]
+/// (`16.0`). Positive values below `1.0` are clamped to `1.0`, mirroring
+/// `analytic_hair_highlight`'s `exponent.max(1.0)`.
+pub fn resolve_hair_shininess(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value.max(1.0)
+    } else {
+        GENSHIN_HAIR_SHININESS
+    }
+}
+
+/// Soft independent `Face` shadow tint factor.
+///
+/// Mirrors the shader logic for `face_shadow_day_tint` /
+/// `face_shadow_night_tint`:
+/// - both `None` returns `[1, 1, 1]` (disabled, old `ramp_lut` path);
+/// - each `Some` tint is Linear RGB; an unset side stays `[1, 1, 1]`;
+/// - day/night tints are blended by `day_night_weight` (clamped to `[0, 1]`);
+/// - the blended `shadow_tint` is interpolated from `[1, 1, 1]` by the
+///   clamped FaceSDF `face_shadow` factor (`0` = lit, `1` = shadow).
+pub fn face_shadow_tint_factor(
+    face_shadow: f32,
+    day_tint: Option<[f32; 3]>,
+    night_tint: Option<[f32; 3]>,
+    day_night_weight: f32,
+) -> [f32; 3] {
+    if day_tint.is_none() && night_tint.is_none() {
+        return [1.0, 1.0, 1.0];
+    }
+    let day = day_tint.unwrap_or([1.0, 1.0, 1.0]);
+    let night = night_tint.unwrap_or([1.0, 1.0, 1.0]);
+    let shadow_tint = blend_day_night(day, night, day_night_weight);
+    let s = saturate(face_shadow);
+    [
+        1.0 + (shadow_tint[0] - 1.0) * s,
+        1.0 + (shadow_tint[1] - 1.0) * s,
+        1.0 + (shadow_tint[2] - 1.0) * s,
+    ]
+}
 /// ZZZ dielectric base reflectance used by `F0 = lerp(0.04, BaseColor, Metallic)`.
 pub const ZZZ_DIELECTRIC_F0: f32 = 0.04;
 /// Soft FaceSDF threshold transition width (matches `anime_material.wesl`).
@@ -561,6 +609,15 @@ pub struct GenshinPixelInput {
     pub day_night_weight: f32,
     /// `AnimeMaterialConfig.ramp_shadow_range`.
     pub ramp_shadow_range: f32,
+    /// `AnimeMaterialConfig.hair_shininess` (`<= 0.0` falls back to `16.0`).
+    pub hair_shininess: f32,
+    /// FaceSDF shadow factor in `[0, 1]` (`0` = lit, `1` = shadow). Only
+    /// consumed when `material_kind == 1` and a face shadow tint is enabled.
+    pub face_shadow: f32,
+    /// `AnimeMaterialConfig.face_shadow_day_tint` (Linear RGB).
+    pub face_shadow_day_tint: Option<[f32; 3]>,
+    /// `AnimeMaterialConfig.face_shadow_night_tint` (Linear RGB).
+    pub face_shadow_night_tint: Option<[f32; 3]>,
 }
 
 impl Default for GenshinPixelInput {
@@ -582,6 +639,10 @@ impl Default for GenshinPixelInput {
             specular_intensity: 1.0,
             day_night_weight: 0.0,
             ramp_shadow_range: 0.5,
+            hair_shininess: GENSHIN_HAIR_SHININESS,
+            face_shadow: 0.0,
+            face_shadow_day_tint: None,
+            face_shadow_night_tint: None,
         }
     }
 }
@@ -639,7 +700,17 @@ pub fn eval_genshin_pixel(input: &GenshinPixelInput) -> GenshinPixelOutput {
         half_lambert(n_dot_l) * saturate(input.vertex_color[0]) * saturate(input.packed_map_a[1]);
     let ramp_u = genshin_ramp_u(shadow_weight, input.ramp_shadow_range);
     let zone = genshin_zone(input.packed_map_a[3]);
-    let ramp_color = blend_day_night(input.ramp_day, input.ramp_night, input.day_night_weight);
+    let mut ramp_color = blend_day_night(input.ramp_day, input.ramp_night, input.day_night_weight);
+    if input.material_kind == 1
+        && (input.face_shadow_day_tint.is_some() || input.face_shadow_night_tint.is_some())
+    {
+        ramp_color = face_shadow_tint_factor(
+            input.face_shadow,
+            input.face_shadow_day_tint,
+            input.face_shadow_night_tint,
+            input.day_night_weight,
+        );
+    }
 
     let base = [
         input.base_color[0],
@@ -693,7 +764,7 @@ pub fn eval_genshin_pixel(input: &GenshinPixelInput) -> GenshinPixelOutput {
             input.tangent,
             normal,
             half_dir,
-            GENSHIN_HAIR_SHININESS,
+            resolve_hair_shininess(input.hair_shininess),
             input.packed_map_b[1] - 0.5,
             input.packed_map_b[0],
             input.packed_map_b[2],
@@ -763,6 +834,16 @@ pub struct ZzzPixelInput {
     pub matcap_sample: [f32; 3],
     /// Whether `HAS_MATCAP_ARRAY` is active (false falls back to neutral `[1,1,1]`).
     pub has_matcap_array: bool,
+    /// `AnimeMaterialConfig.hair_shininess` (`<= 0.0` falls back to `16.0`).
+    pub hair_shininess: f32,
+    /// `AnimeDayNight.weight` clamped to `[0, 1]` (only used by Face tint).
+    pub day_night_weight: f32,
+    /// FaceSDF shadow factor in `[0, 1]` (only used by Face tint).
+    pub face_shadow: f32,
+    /// `AnimeMaterialConfig.face_shadow_day_tint` (Linear RGB).
+    pub face_shadow_day_tint: Option<[f32; 3]>,
+    /// `AnimeMaterialConfig.face_shadow_night_tint` (Linear RGB).
+    pub face_shadow_night_tint: Option<[f32; 3]>,
 }
 
 impl Default for ZzzPixelInput {
@@ -783,6 +864,11 @@ impl Default for ZzzPixelInput {
             matcap_layers: 4,
             matcap_sample: [1.0; 3],
             has_matcap_array: false,
+            hair_shininess: ZZZ_HAIR_SHININESS,
+            day_night_weight: 0.0,
+            face_shadow: 0.0,
+            face_shadow_day_tint: None,
+            face_shadow_night_tint: None,
         }
     }
 }
@@ -890,7 +976,17 @@ pub fn eval_zzz_pixel(input: &ZzzPixelInput) -> ZzzPixelOutput {
         input.specular_color[2] * input.specular_intensity,
     ];
 
-    let ramp = input.ramp_color;
+    let mut ramp = input.ramp_color;
+    if input.material_kind == 1
+        && (input.face_shadow_day_tint.is_some() || input.face_shadow_night_tint.is_some())
+    {
+        ramp = face_shadow_tint_factor(
+            input.face_shadow,
+            input.face_shadow_day_tint,
+            input.face_shadow_night_tint,
+            input.day_night_weight,
+        );
+    }
     let diffuse = [
         base[0] * ramp[0] * ao,
         base[1] * ramp[1] * ao,
@@ -920,7 +1016,7 @@ pub fn eval_zzz_pixel(input: &ZzzPixelInput) -> ZzzPixelOutput {
             tangent,
             normal,
             half_dir,
-            ZZZ_HAIR_SHININESS,
+            resolve_hair_shininess(input.hair_shininess),
             0.0,
             spec_mask,
             spec_mask,
@@ -2236,5 +2332,210 @@ mod tests {
         approx(gray[0], gray[1], 1e-6, "gray r=g");
         approx(gray[1], gray[2], 1e-6, "gray g=b");
         assert!(gray.iter().all(|c| c.is_finite() && *c <= 1.0));
+    }
+
+    #[test]
+    fn resolve_hair_shininess_defaults_and_clamps() {
+        assert_eq!(resolve_hair_shininess(16.0), 16.0);
+        assert_eq!(resolve_hair_shininess(5.4), 5.4);
+        assert_eq!(resolve_hair_shininess(0.25), 1.0);
+        assert_eq!(resolve_hair_shininess(0.0), GENSHIN_HAIR_SHININESS);
+        assert_eq!(resolve_hair_shininess(-2.0), GENSHIN_HAIR_SHININESS);
+        assert_eq!(resolve_hair_shininess(f32::NAN), GENSHIN_HAIR_SHININESS);
+        assert_eq!(
+            resolve_hair_shininess(f32::INFINITY),
+            GENSHIN_HAIR_SHININESS
+        );
+    }
+
+    #[test]
+    fn lower_hair_shininess_produces_a_wider_softer_highlight() {
+        let tangent = [1.0, 0.0, 0.0];
+        let normal = [0.0, 0.0, 1.0];
+        let half_dir = safe_normalize([1.0, 0.0, 1.0]);
+        let wide = analytic_hair_highlight(tangent, normal, half_dir, 5.4, 0.0, 1.0, 0.0);
+        let narrow = analytic_hair_highlight(tangent, normal, half_dir, 16.0, 0.0, 1.0, 0.0);
+        assert!(
+            wide > narrow && wide > 0.0,
+            "SP Shininess 5.4 must be wider than 16.0: wide={wide} narrow={narrow}"
+        );
+
+        // Monotonic decrease as exponent increases across the angular profile.
+        let mut previous = f32::INFINITY;
+        for exponent in [2.0_f32, 5.4, 10.0, 16.0, 32.0] {
+            let value = analytic_hair_highlight(tangent, normal, half_dir, exponent, 0.0, 1.0, 0.0);
+            assert!(value < previous, "highlight must shrink with exponent");
+            previous = value;
+        }
+
+        // eval_genshin_pixel routes config.hair_shininess (with <=0 fallback).
+        let make_input = |hair_shininess: f32| GenshinPixelInput {
+            material_kind: 2,
+            packed_map_b_role: 3,
+            packed_map_b: [1.0, 0.5, 0.5, 1.0],
+            tangent,
+            normal,
+            light_dir: safe_normalize([1.0, 0.0, 1.0]),
+            view_dir: [0.0, 0.0, 1.0],
+            hair_shininess,
+            ..Default::default()
+        };
+        let wide_out = eval_genshin_pixel(&make_input(5.4));
+        let narrow_out = eval_genshin_pixel(&make_input(16.0));
+        let fallback_out = eval_genshin_pixel(&make_input(0.0));
+        let default_out = eval_genshin_pixel(&GenshinPixelInput {
+            material_kind: 2,
+            packed_map_b_role: 3,
+            packed_map_b: [1.0, 0.5, 0.5, 1.0],
+            tangent,
+            normal,
+            light_dir: safe_normalize([1.0, 0.0, 1.0]),
+            view_dir: [0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        assert!(wide_out.hair_highlight > narrow_out.hair_highlight);
+        assert_eq!(fallback_out.hair_highlight, narrow_out.hair_highlight);
+        assert_eq!(default_out.hair_highlight, narrow_out.hair_highlight);
+
+        // ZZZ hair branch also uses the uniform exponent.
+        let zzz_input = |hair_shininess: f32| ZzzPixelInput {
+            material_kind: 2,
+            packed_map_a: [0.1, 0.0, 1.0, 1.0],
+            tangent,
+            normal,
+            light_dir: safe_normalize([1.0, 0.0, 1.0]),
+            view_dir: [0.0, 0.0, 1.0],
+            hair_shininess,
+            ..Default::default()
+        };
+        assert!(
+            eval_zzz_pixel(&zzz_input(5.4)).hair_highlight
+                > eval_zzz_pixel(&zzz_input(16.0)).hair_highlight
+        );
+        assert_eq!(
+            eval_zzz_pixel(&zzz_input(0.0)).hair_highlight,
+            eval_zzz_pixel(&zzz_input(16.0)).hair_highlight
+        );
+    }
+
+    #[test]
+    fn face_shadow_tint_factor_and_genshin_eval_follow_contract() {
+        let day = [0.9765, 0.8027, 0.8027];
+        let night = [0.9118, 0.7844, 0.7844];
+        assert_eq!(face_shadow_tint_factor(0.5, None, None, 0.5), [1.0; 3]);
+        // FaceSDF lit (0) -> white; shadow (1) -> blended tint.
+        assert_eq!(
+            face_shadow_tint_factor(0.0, Some(day), Some(night), 0.0),
+            [1.0; 3]
+        );
+        assert_eq!(
+            face_shadow_tint_factor(1.0, Some(day), Some(night), 0.0),
+            day
+        );
+        assert_eq!(
+            face_shadow_tint_factor(1.0, Some(day), Some(night), 1.0),
+            night
+        );
+        approx3(
+            face_shadow_tint_factor(1.0, Some(day), Some(night), 0.5),
+            [
+                (day[0] + night[0]) * 0.5,
+                (day[1] + night[1]) * 0.5,
+                (day[2] + night[2]) * 0.5,
+            ],
+            1e-6,
+            "day/night tint midpoint",
+        );
+        // Soft interpolation between white and tint by FaceSDF factor.
+        approx3(
+            face_shadow_tint_factor(0.5, Some(day), Some(night), 0.0),
+            [
+                1.0 + (day[0] - 1.0) * 0.5,
+                1.0 + (day[1] - 1.0) * 0.5,
+                1.0 + (day[2] - 1.0) * 0.5,
+            ],
+            1e-6,
+            "half shadow factor",
+        );
+        // Single-sided tint leaves the unset side white.
+        assert_eq!(face_shadow_tint_factor(1.0, Some(day), None, 1.0), [1.0; 3]);
+        assert_eq!(face_shadow_tint_factor(1.0, Some(day), None, 0.0), day);
+
+        // Default None keeps the old ramp_lut color path untouched.
+        let base = GenshinPixelInput {
+            material_kind: 1,
+            packed_map_b_role: 1,
+            base_color: [0.8, 0.7, 0.6],
+            ramp_day: [0.9, 0.8, 0.7],
+            ramp_night: [0.7, 0.6, 0.5],
+            day_night_weight: 0.25,
+            ..Default::default()
+        };
+        let old = eval_genshin_pixel(&base);
+        assert_eq!(
+            old.ramp_color,
+            blend_day_night(base.ramp_day, base.ramp_night, 0.25)
+        );
+        approx3(
+            old.diffuse,
+            [
+                base.base_color[0] * old.ramp_color[0],
+                base.base_color[1] * old.ramp_color[1],
+                base.base_color[2] * old.ramp_color[2],
+            ],
+            1e-6,
+            "default None diffuse uses ramp color",
+        );
+
+        // Enabled tint overrides only Face materials, preserving base_color.
+        let mut tinted = base;
+        tinted.face_shadow = 0.75;
+        tinted.face_shadow_day_tint = Some(day);
+        tinted.face_shadow_night_tint = Some(night);
+        let out = eval_genshin_pixel(&tinted);
+        let expected_factor = face_shadow_tint_factor(0.75, Some(day), Some(night), 0.25);
+        approx3(out.ramp_color, expected_factor, 1e-6, "tinted ramp color");
+        approx3(
+            out.diffuse,
+            [
+                base.base_color[0] * expected_factor[0],
+                base.base_color[1] * expected_factor[1],
+                base.base_color[2] * expected_factor[2],
+            ],
+            1e-6,
+            "tinted diffuse",
+        );
+
+        let mut body = tinted;
+        body.material_kind = 0;
+        let body_out = eval_genshin_pixel(&body);
+        assert_eq!(
+            body_out.ramp_color,
+            blend_day_night(body.ramp_day, body.ramp_night, 0.25),
+            "non-Face material must ignore face shadow tints"
+        );
+
+        // ZZZ Face tint path uses the same helper and day/night weight.
+        let zzz = ZzzPixelInput {
+            material_kind: 1,
+            base_color: [0.5, 0.6, 0.7],
+            ramp_color: [0.9, 0.8, 0.7],
+            face_shadow: 1.0,
+            day_night_weight: 1.0,
+            face_shadow_day_tint: Some(day),
+            face_shadow_night_tint: Some(night),
+            ..Default::default()
+        };
+        let zzz_out = eval_zzz_pixel(&zzz);
+        approx3(
+            zzz_out.diffuse,
+            [
+                zzz.base_color[0] * night[0],
+                zzz.base_color[1] * night[1],
+                zzz.base_color[2] * night[2],
+            ],
+            1e-6,
+            "zzz tinted diffuse",
+        );
     }
 }

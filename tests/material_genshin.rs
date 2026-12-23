@@ -27,7 +27,9 @@ use bevy::{
     prelude::*,
     render::{
         RenderPlugin,
-        render_resource::{PrimitiveTopology, TextureFormat, TextureUsages},
+        render_resource::{
+            Extent3d, PrimitiveTopology, TextureDimension, TextureFormat, TextureUsages,
+        },
         renderer::RenderAdapterInfo,
     },
     time::TimePlugin,
@@ -143,6 +145,20 @@ fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
+fn solid_image(pixel: [u8; 4], format: TextureFormat) -> Image {
+    Image::new(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixel.to_vec(),
+        format,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
 fn linear_rgb_to_srgb_bytes(rgb: [f32; 3]) -> [u8; 3] {
     [
         (linear_to_srgb(rgb[0]) * 255.0).round() as u8,
@@ -234,6 +250,7 @@ fn expected_genshin_rgb(
         specular_intensity: 1.0,
         day_night_weight,
         ramp_shadow_range: RAMP_SHADOW_RANGE,
+        ..Default::default()
     };
     let output = eval_genshin_pixel(&input);
     println!(
@@ -609,4 +626,139 @@ fn material_genshin_body_metal_hair_outputs_are_distinct_and_match_cpu() {
         hair[0] > body[0] && hair[1] > body[1] && hair[2] > body[2],
         "HairSpec primary highlight should add specular energy across RGB: hair {hair:?}, body {body:?}"
     );
+}
+
+fn render_face_tint_scene(
+    day_tint: Option<[f32; 3]>,
+    night_tint: Option<[f32; 3]>,
+    weight: f32,
+    file_name: &str,
+) -> CapturedImage {
+    let mut offscreen = new_genshin_offscreen();
+    offscreen
+        .app
+        .world_mut()
+        .insert_resource(AnimeDayNight { weight });
+    let world = offscreen.app.world_mut();
+    let (base_color, ramp_lut, packed_map_a, packed_map_b) = {
+        let mut images = world.resource_mut::<Assets<Image>>();
+        (
+            images.add(solid_image(
+                [214, 176, 166, 255],
+                TextureFormat::Rgba8UnormSrgb,
+            )),
+            images.add(solid_image([255, 255, 255, 255], TextureFormat::Rgba8Unorm)),
+            // ILM: R=1, G=1, B=0 (no hard spec), A=0 (zone 0).
+            images.add(solid_image([255, 255, 0, 0], TextureFormat::Rgba8Unorm)),
+            // FaceSDF threshold T = 0 so a back light gives full FaceSDF shadow.
+            images.add(solid_image([0, 0, 0, 255], TextureFormat::Rgba8Unorm)),
+        )
+    };
+    let config = AnimeMaterialConfig {
+        material_kind: AnimeMaterialKind::Face,
+        packed_map_b_role: PackedMapBRole::FaceSdf,
+        face_shadow_day_tint: day_tint,
+        face_shadow_night_tint: night_tint,
+        ..Default::default()
+    };
+    let material = AnimeCharacterMaterial::new(
+        AnimePreset::GenshinClassic,
+        config,
+        base_color,
+        None,
+        Some(packed_map_a),
+        Some(packed_map_b),
+        ramp_lut,
+        None,
+    );
+    let material_handle = world
+        .resource_mut::<Assets<AnimeCharacterMaterial>>()
+        .add(material);
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(probe_quad_mesh());
+    world.spawn((Mesh3d(mesh), MeshMaterial3d(material_handle)));
+    // Light from behind the face (-Z) => FaceSDF s = 1 (full shadow).
+    world.spawn((
+        DirectionalLight {
+            illuminance: 10_000.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(0.0, 0.0, -5.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    offscreen.render_frames(4);
+    let (image, png_path) = offscreen
+        .capture_and_save(file_name)
+        .unwrap_or_else(|err| panic!("offscreen face tint capture failed: {err}"));
+    assert!(png_path.is_file());
+    image
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn material_genshin_face_shadow_tint_day_night_and_default_none() {
+    let warm = [0.9765, 0.8027, 0.8027];
+    let cold = [0.9118, 0.7844, 0.7844];
+
+    // Default None stays on the old ramp_lut path and is unaffected by weight.
+    let none_day = render_face_tint_scene(None, None, 0.0, "material_face_tint_none_day.png");
+    let none_night = render_face_tint_scene(None, None, 1.0, "material_face_tint_none_night.png");
+    let none_delta = max_channel_delta_region(&none_day, &none_night, OBJECT_REGION);
+    assert!(
+        none_delta <= 1.0,
+        "default None face tint must stay pixel-identical across day/night weight, got delta {none_delta:.2}"
+    );
+
+    let day = render_face_tint_scene(Some(warm), Some(cold), 0.0, "material_face_tint_day.png");
+    let night = render_face_tint_scene(Some(warm), Some(cold), 1.0, "material_face_tint_night.png");
+    let mean_none = none_day
+        .region_mean_rgb(OBJECT_REGION)
+        .expect("none region in bounds");
+    let mean_day = day
+        .region_mean_rgb(OBJECT_REGION)
+        .expect("day region in bounds");
+    let mean_night = night
+        .region_mean_rgb(OBJECT_REGION)
+        .expect("night region in bounds");
+    println!(
+        "[material_genshin] face tint means none={mean_none:?} day={mean_day:?} night={mean_night:?}"
+    );
+
+    // Shadow tint visibly darkens the shadowed face versus the white ramp.
+    for channel in 0..3 {
+        assert!(
+            mean_none[channel] - mean_day[channel] > 1.0,
+            "warm pink tint must soften/darken face shadow channel {channel}: \
+             none={mean_none:?} day={mean_day:?}"
+        );
+    }
+    // Day warm tint vs night cold tint: warm is brighter in R and relatively
+    // warmer (lower G/R, B/R ratio) than the cold night tint.
+    assert!(
+        mean_day[0] > mean_night[0] + 1.0,
+        "day warm tint must be redder than night cold tint: day={mean_day:?} night={mean_night:?}"
+    );
+    let warm_ratio_day = mean_day[1] / mean_day[0].max(1e-3);
+    let warm_ratio_night = mean_night[1] / mean_night[0].max(1e-3);
+    assert!(
+        warm_ratio_day < warm_ratio_night,
+        "day tint should be warmer (lower G/R) than night tint: day={warm_ratio_day:.4} night={warm_ratio_night:.4}"
+    );
+    assert!(
+        mean_day[1] > mean_day[2] * 0.5 && mean_day[0] > mean_day[1],
+        "warm shadow should still read as a soft pink rather than gray: day={mean_day:?}"
+    );
+}
+
+fn max_channel_delta_region(a: &CapturedImage, b: &CapturedImage, region: PixelRegion) -> f32 {
+    let mut max_delta = 0.0f32;
+    for y in region.y..region.y + region.height {
+        for x in region.x..region.x + region.width {
+            let pa = a.pixel(x, y).expect("pixel a in bounds");
+            let pb = b.pixel(x, y).expect("pixel b in bounds");
+            for channel in 0..3 {
+                max_delta = max_delta.max((f32::from(pa[channel]) - f32::from(pb[channel])).abs());
+            }
+        }
+    }
+    max_delta
 }

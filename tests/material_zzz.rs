@@ -473,6 +473,7 @@ fn expected_zzz_rgb(
         matcap_layers: MATCAP_LAYERS,
         matcap_sample,
         has_matcap_array: true,
+        ..Default::default()
     };
     let output = eval_zzz_pixel(&input);
     println!(

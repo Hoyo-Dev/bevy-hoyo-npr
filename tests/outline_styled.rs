@@ -54,7 +54,8 @@ use bevy::{
 use bevy_hoyo_npr::{
     AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKind, AnimeMaterialPlugin,
     AnimeOutline, AnimeOutlinePlugin, AnimeOutlineSettings, AnimeOutlineWeightChannel, AnimePreset,
-    genshin_outline_color, zzz_outline_color,
+    genshin_outline_color, outline_palette_darken, srgb_to_linear_channel, srgb_to_linear_rgb,
+    zzz_outline_color,
 };
 use common::offscreen::{
     AdapterSnapshot, CapturedImage, OffscreenApp, OffscreenConfig, PixelRegion, load_png,
@@ -387,6 +388,52 @@ fn srgb_byte_to_linear(byte: u8) -> f32 {
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
     }
+}
+
+#[test]
+fn outline_palette_srgb_contract_helpers_decode_without_changing_gpu_path() {
+    // `with_outline_palette` keeps the frozen Linear RGB contract.
+    let linear = [[0.75_f32, 0.2, 0.35]; 5];
+    let material = AnimeCharacterMaterial::new(
+        AnimePreset::GenshinClassic,
+        AnimeMaterialConfig::default(),
+        Default::default(),
+        None,
+        None,
+        None,
+        Default::default(),
+        None,
+    )
+    .with_outline_palette(Some(linear));
+    assert_eq!(material.outline_palette, Some(linear));
+
+    // Blender sRGB swatch helper decodes each channel on the CPU.
+    let srgb = [0.5956_f32, 0.3153, 0.3153];
+    let expected = srgb_to_linear_rgb(srgb);
+    for (channel, value) in srgb.iter().enumerate() {
+        assert!((srgb_to_linear_channel(*value) - expected[channel]).abs() < 1e-7);
+    }
+    assert!(
+        (expected[0] - 0.31396).abs() < 1e-3,
+        "expected linear {expected:?}"
+    );
+    let decoded = material.clone().with_outline_palette_srgb([srgb; 5]);
+    assert_eq!(decoded.outline_palette, Some([expected; 5]));
+
+    // Optional lighting darken factor is applied after sRGB -> Linear.
+    let scaled = material
+        .clone()
+        .with_outline_palette_srgb_scaled([srgb; 5], 0.72);
+    let expected_scaled = [expected[0] * 0.72, expected[1] * 0.72, expected[2] * 0.72];
+    assert_eq!(scaled.outline_palette, Some([expected_scaled; 5]));
+    assert_eq!(
+        outline_palette_darken([expected; 5], 0.72),
+        [expected_scaled; 5]
+    );
+    // The decoded/scaled palette is darker than passing the same sRGB numbers
+    // straight through as Linear (the old bright salmon pink bug).
+    assert!(expected_scaled[0] < srgb[0]);
+    assert!(expected_scaled[1] < srgb[1]);
 }
 
 fn matches_rgb(pixel: [u8; 4], expected: [u8; 3], tolerance: u8) -> bool {

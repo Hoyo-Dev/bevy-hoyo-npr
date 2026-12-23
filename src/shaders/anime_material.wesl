@@ -76,10 +76,10 @@ import bevy_pbr::render::view_transformations::{depth_ndc_to_view_z, position_wo
 import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 
 const GENSHIN_SPEC_SHININESS: f32 = 32.0;
-const GENSHIN_HAIR_SHININESS: f32 = 16.0;
+// Fallback used when `material.hair_shininess <= 0.0` (or non-finite).
+const HAIR_SHININESS_FALLBACK: f32 = 16.0;
 const GENSHIN_METAL_DIFFUSE_GAIN: f32 = 2.0;
 const GENSHIN_METAL_VIEW_SHIFT: f32 = 0.1;
-const ZZZ_HAIR_SHININESS: f32 = 16.0;
 const FACE_SDF_SOFTNESS: f32 = 0.1;
 
 // Mirrors `src/outline/edge_light.rs` (OUT-02 CPU reference).
@@ -116,7 +116,14 @@ struct AnimeMaterialUniform {
     swizzle_packed_map_b: vec4<u32>,
     packed_map_b_role: u32,
     ramp_shadow_range: f32,
+    // `.x` = clamped day/night weight (0 = day, 1 = night); `.y/.z` reserved.
     reserved: vec3<f32>,
+    // Analytic hair highlight exponent (`SP Shininess`); <= 0 falls back to 16.
+    hair_shininess: f32,
+    // Linear RGB day shadow tint + `.w` enable flag (1 = enabled, 0 = off).
+    face_shadow_day: vec4<f32>,
+    // Linear RGB night shadow tint + `.w` enable flag (1 = enabled, 0 = off).
+    face_shadow_night: vec4<f32>,
 }
 
 // Facial lighting uniform (MAT-06): head world axes plus optional horizontal
@@ -196,6 +203,43 @@ fn anime_face_uniform_data(slot: u32) -> AnimeFaceUniform {
     @if(!BINDLESS) {
         return face_uniform;
     }
+}
+
+// Analytic hair highlight exponent (`SP Shininess`). Non-positive/invalid
+// values fall back to 16.0 so old configs and zeroed uniforms stay safe.
+fn anime_hair_shininess(mat: AnimeMaterialUniform) -> f32 {
+    if (mat.hair_shininess > 0.0) {
+        return mat.hair_shininess;
+    }
+    return HAIR_SHININESS_FALLBACK;
+}
+
+// Whether the Face material uses independent day/night shadow tints instead of
+// the generic `ramp_lut` color (any `.w` enable flag set).
+fn anime_face_shadow_tint_enabled(mat: AnimeMaterialUniform) -> bool {
+    return (mat.face_shadow_day.w + mat.face_shadow_night.w) > 0.0;
+}
+
+// Soft Face independent shadow tint factor mirroring
+// `shading_ref::face_shadow_tint_factor`: interpolate day/night tint by
+// `day_night_weight`, then lerp `[1,1,1]` -> shadow_tint by the FaceSDF factor.
+fn anime_face_shadow_tint_factor(
+    mat: AnimeMaterialUniform,
+    face_shadow: f32,
+    day_night_weight: f32,
+) -> vec3<f32> {
+    let day = mix(
+        vec3<f32>(1.0),
+        mat.face_shadow_day.rgb,
+        clamp(mat.face_shadow_day.w, 0.0, 1.0),
+    );
+    let night = mix(
+        vec3<f32>(1.0),
+        mat.face_shadow_night.rgb,
+        clamp(mat.face_shadow_night.w, 0.0, 1.0),
+    );
+    let shadow_tint = mix(day, night, clamp(day_night_weight, 0.0, 1.0));
+    return mix(vec3<f32>(1.0), shadow_tint, clamp(face_shadow, 0.0, 1.0));
 }
 
 fn anime_sample_base_color(slot: u32, uv: vec2<f32>) -> vec4<f32> {
@@ -575,10 +619,19 @@ fn fragment(
         let shading_id = zzz_shading_id(mix1.r);
         let level = clamp(floor(lit_half * 5.0), 0.0, 4.0);
         let ramp_u = zzz_ramp_u(lit_half);
-        let ramp_color = anime_sample_ramp_lut(
+        var ramp_color = anime_sample_ramp_lut(
             slot,
             vec2<f32>(ramp_u, zzz_ramp_row_v(shading_id, level)),
         ).rgb;
+        @if(FACE_SDF_ENABLED) {
+            if (mat.material_kind == 1u && anime_face_shadow_tint_enabled(mat)) {
+                ramp_color = anime_face_shadow_tint_factor(
+                    mat,
+                    face_shadow,
+                    clamp(mat.reserved.x, 0.0, 1.0),
+                );
+            }
+        }
 
         let metallic = saturate(mix1.g);
         let spec_mask = saturate(mix1.b);
@@ -612,7 +665,7 @@ fn fragment(
                 safe_normalize(tangent),
                 normal,
                 half_dir,
-                ZZZ_HAIR_SHININESS,
+                anime_hair_shininess(mat),
                 0.0,
                 spec_mask,
                 spec_mask,
@@ -699,7 +752,12 @@ fn fragment(
             vec2<f32>(ramp_u, genshin_ramp_row_v(zone, true)),
         ).rgb;
         let day_night_weight = clamp(mat.reserved.x, 0.0, 1.0);
-        let ramp_color = blend_day_night(ramp_day, ramp_night, day_night_weight);
+        var ramp_color = blend_day_night(ramp_day, ramp_night, day_night_weight);
+        @if(FACE_SDF_ENABLED) {
+            if (mat.material_kind == 1u && anime_face_shadow_tint_enabled(mat)) {
+                ramp_color = anime_face_shadow_tint_factor(mat, face_shadow, day_night_weight);
+            }
+        }
 
         let kind = mat.material_kind;
         let role = mat.packed_map_b_role;
@@ -736,11 +794,17 @@ fn fragment(
                 tangent = genshin_fallback_tangent(normal);
             }
             let tangent_n = safe_normalize(tangent);
+            // Genshin HairSpec channel contract (role = HairSpec):
+            //   R = primary lobe mask (neutral 1.0; not a global multiplier)
+            //   G = tangent shift (neutral 0.5; shader uses G - 0.5)
+            //   B = secondary lobe mask (neutral 0.5)
+            // Overall strength = specular_color.rgb * specular_intensity * ilm.r;
+            // width = mat.hair_shininess (Blender SP Shininess; default 16.0).
             let hair_highlight = analytic_hair_highlight(
                 tangent_n,
                 normal,
                 half_dir,
-                GENSHIN_HAIR_SHININESS,
+                anime_hair_shininess(mat),
                 packed_map_b.g - 0.5,
                 packed_map_b.r,
                 packed_map_b.b,

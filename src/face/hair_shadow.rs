@@ -7,12 +7,16 @@
 //!    `Core3dSystems::Prepass`, before `Core3dSystems::MainPass`). Only meshes
 //!    explicitly marked [`AnimeHairPart`] are drawn into a full-resolution
 //!    `R8Unorm` single-channel linear target (clamp, no mipmaps, rebuilt on
-//!    resolution change). The target is exposed to the main material shader
-//!    through Bevy's view transmission slot (view bind group bindings 24/25)
-//!    so the frozen `AnimeCharacterMaterial` 1..=12 texture/sampler binding
-//!    layout is untouched. When the camera plan disables the screen-space
-//!    mask (quality grade or `AnimeCameraPreset::enable_hair_shadow == false`)
-//!    no texture is created and the pass is skipped.
+//!    resolution change). The pass binds the shared prepass depth buffer with
+//!    a read-only `GreaterEqual` test so hair hidden **behind** the face or
+//!    other opaque geometry never writes mask coverage (only hair in front of
+//!    the scene casts a screen-space shadow). The target is exposed to the main
+//!    material shader through Bevy's view transmission slot (view bind group
+//!    bindings 24/25) so the frozen `AnimeCharacterMaterial` 1..=12
+//!    texture/sampler binding layout is untouched. When the camera plan
+//!    disables the screen-space mask (quality grade or
+//!    `AnimeCameraPreset::enable_hair_shadow == false`) no texture is created
+//!    and the pass is skipped.
 //! 2. **`AnimeHairShadowProxy` proxy pass** in
 //!    [`AnimeRenderSet::ShadowFeatures`]. Independently draws visible meshes
 //!    marked [`AnimeHairShadowProxy`] with multiply blending onto the main
@@ -483,8 +487,16 @@ impl SpecializedMeshPipeline for HairMaskPipeline {
                 }
             }
         }
-        // The mask pass owns a color-only render pass (no depth attachment).
-        descriptor.depth_stencil = None;
+        // Depth-test the mask against the scene DepthPrepass (reverse-Z:
+        // closer surfaces have a greater depth value). Hair fragments that
+        // are behind the face (or any other opaque surface) must not write
+        // coverage into the mask, otherwise hidden back hair would leak a
+        // false shadow onto the face. Depth writes stay disabled so the
+        // prepass depth buffer is preserved for MainPass / contact shadows.
+        if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
+            depth_stencil.depth_write_enabled = Some(false);
+            depth_stencil.depth_compare = Some(CompareFunction::GreaterEqual);
+        }
         descriptor.primitive.cull_mode = None;
         Ok(descriptor)
     }
@@ -1073,13 +1085,13 @@ fn queue_hair_shadow_proxy_meshes(
 
 fn hair_mask_pass(
     world: &World,
-    view: ViewQuery<(&ExtractedCamera, &ExtractedView)>,
+    view: ViewQuery<(&ExtractedCamera, &ExtractedView, &ViewDepthStencilTexture)>,
     targets: Res<HairMaskTargets>,
     mask_phases: Res<ViewBinnedRenderPhases<HairMaskPhase>>,
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
-    let (camera, extracted_view) = view.into_inner();
+    let (camera, extracted_view, depth) = view.into_inner();
     let Some(target) = targets.get(&extracted_view.retained_view_entity) else {
         return;
     };
@@ -1102,7 +1114,10 @@ fn hair_mask_pass(
                     store: StoreOp::Store,
                 },
             })],
-            depth_stencil_attachment: None,
+            // Load (never clear) and store the shared prepass depth so the
+            // GreaterEqual mask pipeline can reject hair hidden behind the
+            // face while preserving the depth buffer for later passes.
+            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,

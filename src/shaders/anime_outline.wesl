@@ -51,6 +51,10 @@ const ZZZ_OUTLINE_LIT_FACTOR: f32 = 0.3;
 
 // Mirrors the `AnimeMaterialUniform` layout from `anime_material.wesl` so the
 // same material bind group layout can be reused (group = MATERIAL_BIND_GROUP).
+// Must stay layout-identical to `AnimeMaterialUniform` in
+// `anime_material.wesl` (144 bytes) so bindless storage-array stride matches
+// `bevy_hoyo_npr::AnimeMaterialUniform`. The outline shader only reads the
+// leading fields, but trailing fields participate in the array stride.
 struct AnimeMaterialUniform {
     material_kind: u32,
     flags: u32,
@@ -61,6 +65,9 @@ struct AnimeMaterialUniform {
     packed_map_b_role: u32,
     ramp_shadow_range: f32,
     reserved: vec3<f32>,
+    hair_shininess: f32,
+    face_shadow_day: vec4<f32>,
+    face_shadow_night: vec4<f32>,
 }
 
 @if(BINDLESS) {

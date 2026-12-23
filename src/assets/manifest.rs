@@ -38,8 +38,10 @@ pub const MATERIAL_SLOT_KEYS: [&str; 6] = [
     "matcap_array",
 ];
 
-/// Frozen config field names in canonical order.
-pub const MATERIAL_CONFIG_FIELDS: [&str; 9] = [
+/// Config field names in canonical order. The final three fields are optional
+/// extensions with backward-compatible defaults: `hair_shininess = 16.0`,
+/// `face_shadow_day_tint = None`, `face_shadow_night_tint = None`.
+pub const MATERIAL_CONFIG_FIELDS: [&str; 12] = [
     "swizzle_packed_map_a",
     "swizzle_packed_map_b",
     "packed_map_b_role",
@@ -49,6 +51,9 @@ pub const MATERIAL_CONFIG_FIELDS: [&str; 9] = [
     "matcap_tint",
     "matcap_layers",
     "ramp_shadow_range",
+    "hair_shininess",
+    "face_shadow_day_tint",
+    "face_shadow_night_tint",
 ];
 
 /// Allowed texture `role` strings (`docs/asset_spec.md` §9.2).
@@ -1849,6 +1854,41 @@ fn parse_material_config_inner(
         None => {}
     }
 
+    // Optional hair_shininess (default 16.0). Omitted in frozen v1 manifests.
+    if let Some(token) = value.get("hair_shininess") {
+        match token.as_f64() {
+            Some(number) if number.is_finite() && (number as f32).is_finite() => {
+                config.hair_shininess = number as f32;
+            }
+            _ => collector.push(
+                AssetDiagnosticCode::InvalidConfig,
+                None,
+                "config: field `hair_shininess` must be a finite number",
+            ),
+        }
+    }
+
+    // Optional Face day/night shadow tints (Linear RGB, or null/absent = None).
+    for (field, target) in [
+        ("face_shadow_day_tint", 0usize),
+        ("face_shadow_night_tint", 1usize),
+    ] {
+        let Some(token) = value.get(field) else {
+            continue;
+        };
+        let parsed = match token {
+            JsonValue::Null => None,
+            other => parse_rgb3(other, field, collector),
+        };
+        if let Some(rgb) = parsed {
+            if target == 0 {
+                config.face_shadow_day_tint = Some(rgb);
+            } else {
+                config.face_shadow_night_tint = Some(rgb);
+            }
+        }
+    }
+
     config
 }
 
@@ -1990,6 +2030,51 @@ mod tests {
 
         let (_, diagnostics) = parse_material_config_with_diagnostics(
             &parse_json(r#"{"bogus": 1}"#).unwrap(),
+            AnimePreset::GenshinClassic,
+            "memory",
+            Some("body"),
+            false,
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.code == AssetDiagnosticCode::InvalidConfig)
+        );
+    }
+
+    #[test]
+    fn config_parser_supports_optional_hair_shininess_and_face_tints() {
+        let (config, diagnostics) = parse_material_config_with_diagnostics(
+            &parse_json(
+                r#"{"hair_shininess":5.4,"face_shadow_day_tint":[0.9765,0.8027,0.8027],"face_shadow_night_tint":[0.9118,0.7844,0.7844]}"#,
+            )
+            .unwrap(),
+            AnimePreset::GenshinClassic,
+            "memory",
+            Some("face"),
+            false,
+        );
+        assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:?}");
+        assert_eq!(config.hair_shininess, 5.4);
+        assert_eq!(config.face_shadow_day_tint, Some([0.9765, 0.8027, 0.8027]));
+        assert_eq!(
+            config.face_shadow_night_tint,
+            Some([0.9118, 0.7844, 0.7844])
+        );
+
+        let (config, diagnostics) = parse_material_config_with_diagnostics(
+            &parse_json(r#"{"face_shadow_day_tint":null}"#).unwrap(),
+            AnimePreset::GenshinClassic,
+            "memory",
+            Some("face"),
+            false,
+        );
+        assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:?}");
+        assert_eq!(config.face_shadow_day_tint, None);
+        assert_eq!(config.hair_shininess, 16.0);
+
+        let (_, diagnostics) = parse_material_config_with_diagnostics(
+            &parse_json(r#"{"hair_shininess":"wide"}"#).unwrap(),
             AnimePreset::GenshinClassic,
             "memory",
             Some("body"),

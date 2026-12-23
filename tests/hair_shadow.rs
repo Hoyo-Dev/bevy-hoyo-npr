@@ -131,6 +131,19 @@ fn hair_shadow_uses_reverse_z_depth_comparison() {
     // Non-finite / cleared depth is rejected.
     assert_eq!(hair_shadow_factor(1.0, 0.8, f32::NAN), 0.0);
     assert_eq!(hair_shadow_factor(1.0, 0.8, 0.0), 0.0);
+
+    // Hair behind the face (hair depth smaller than face depth in reverse-Z)
+    // must never occlude: the mask pass depth-tests against the prepass depth
+    // and hidden back hair produces no mask coverage.
+    assert!(
+        !hair_shadow_depth_occludes(0.82, 0.70),
+        "hidden hair behind the face must not pass the reverse-Z occlusion test"
+    );
+    assert_eq!(
+        hair_shadow_factor(1.0, 0.82, 0.70),
+        0.0,
+        "hidden back hair must contribute zero screen-space shadow"
+    );
 }
 
 #[test]
@@ -335,6 +348,29 @@ fn quad_mesh(half_width: f32, half_height: f32) -> Mesh {
     mesh
 }
 
+fn tilted_quad_mesh(half_width: f32, half_height: f32, slope_z_per_x: f32) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-half_width, -half_height, -half_width * slope_z_per_x],
+            [half_width, -half_height, half_width * slope_z_per_x],
+            [half_width, half_height, half_width * slope_z_per_x],
+            [-half_width, half_height, -half_width * slope_z_per_x],
+        ],
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+    );
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    mesh
+}
+
 fn solid_image(pixel: [u8; 4], format: TextureFormat) -> Image {
     Image::new(
         Extent3d {
@@ -355,6 +391,12 @@ struct HairSceneParams {
     quality: AnimeQualityPreset,
     hair_marker: bool,
     proxy_quad: bool,
+    /// Place the marked hair quad behind the face (z = -0.35) instead of in
+    /// front (z = +0.35) to verify depth-tested mask rejection.
+    hair_behind: bool,
+    /// Tilt the face quad in depth (z = 0.25 * x) so an offset sample point
+    /// changes prepass depth and would trip a non-depth-masked false shadow.
+    tilted_face: bool,
     light_dir: Vec3,
     file_name: &'static str,
 }
@@ -405,8 +447,15 @@ fn render_hair_scene(params: &HairSceneParams) -> CapturedImage {
 
     let (face_mesh, hair_mesh, eye_mesh, proxy_mesh) = {
         let mut meshes = offscreen.app.world_mut().resource_mut::<Assets<Mesh>>();
+        let face = if params.tilted_face {
+            // Right side is closer to the camera, so sampling toward +X
+            // increases reverse-Z depth even on the face itself.
+            tilted_quad_mesh(0.8, 0.9, 0.5)
+        } else {
+            quad_mesh(0.8, 0.9)
+        };
         (
-            meshes.add(quad_mesh(0.8, 0.9)),
+            meshes.add(face),
             meshes.add(quad_mesh(0.45, 0.28)),
             meshes.add(quad_mesh(0.15, 0.06)),
             meshes.add(quad_mesh(0.5, 0.35)),
@@ -428,10 +477,11 @@ fn render_hair_scene(params: &HairSceneParams) -> CapturedImage {
             MeshMaterial3d(face_material),
             Name::new("Face"),
         ));
+        let hair_z = if params.hair_behind { -0.35 } else { 0.35 };
         let mut hair_entity = world.spawn((
             Mesh3d(hair_mesh),
             MeshMaterial3d(hair_material),
-            Transform::from_xyz(0.0, 0.32, 0.35),
+            Transform::from_xyz(0.0, 0.32, hair_z),
             Name::new("Bangs"),
         ));
         if params.hair_marker {
@@ -580,6 +630,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::PcHigh,
         hair_marker: true,
         proxy_quad: false,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_right,
         file_name: "hair_shadow_base_right.png",
     });
@@ -589,6 +641,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::PcHigh,
         hair_marker: true,
         proxy_quad: false,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_right,
         file_name: "hair_shadow_on_right.png",
     });
@@ -642,6 +696,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::PcHigh,
         hair_marker: true,
         proxy_quad: false,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_left,
         file_name: "hair_shadow_base_left.png",
     });
@@ -651,6 +707,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::PcHigh,
         hair_marker: true,
         proxy_quad: false,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_left,
         file_name: "hair_shadow_on_left.png",
     });
@@ -672,6 +730,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::MobileMedium,
         hair_marker: false,
         proxy_quad: false,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_right,
         file_name: "hair_shadow_proxy_off.png",
     });
@@ -681,6 +741,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::MobileMedium,
         hair_marker: false,
         proxy_quad: true,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_right,
         file_name: "hair_shadow_proxy_on.png",
     });
@@ -707,6 +769,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::WebLow,
         hair_marker: false,
         proxy_quad: false,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_right,
         file_name: "hair_shadow_weblow_off.png",
     });
@@ -716,6 +780,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::WebLow,
         hair_marker: false,
         proxy_quad: true,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_right,
         file_name: "hair_shadow_weblow_on.png",
     });
@@ -732,6 +798,8 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
         quality: AnimeQualityPreset::PcHigh,
         hair_marker: false,
         proxy_quad: false,
+        hair_behind: false,
+        tilted_face: false,
         light_dir: light_right,
         file_name: "hair_shadow_disabled_no_marker.png",
     });
@@ -767,5 +835,82 @@ fn offscreen_hair_shadow_screen_space_proxy_and_disable() {
     assert!(
         fatal_errors.is_empty(),
         "wgpu validation/rendering errors were logged: {fatal_errors:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn offscreen_hair_behind_face_never_casts_false_shadow() {
+    let light_right = Vec3::new(0.35, 0.5, 1.0);
+    // Baseline: hair marked but behind the face and the face tilted in depth
+    // so the offset sample point has a different prepass depth than the
+    // shaded fragment. Without mask depth-testing, hidden back hair would
+    // leak a sharp cold-gray shadow onto the face.
+    let hidden_off = render_hair_scene(&HairSceneParams {
+        global_hair_shadow: false,
+        camera_hair_shadow: false,
+        quality: AnimeQualityPreset::PcHigh,
+        hair_marker: true,
+        proxy_quad: false,
+        hair_behind: true,
+        tilted_face: true,
+        light_dir: light_right,
+        file_name: "hair_shadow_behind_off.png",
+    });
+    let hidden_on = render_hair_scene(&HairSceneParams {
+        global_hair_shadow: true,
+        camera_hair_shadow: true,
+        quality: AnimeQualityPreset::PcHigh,
+        hair_marker: true,
+        proxy_quad: false,
+        hair_behind: true,
+        tilted_face: true,
+        light_dir: light_right,
+        file_name: "hair_shadow_behind_on.png",
+    });
+    let (hidden_count, _, hidden_max_delta) = darkened_stats(&hidden_off, &hidden_on);
+    let hidden_face_delta =
+        max_channel_delta_in_region(&hidden_off, &hidden_on, PixelRegion::new(48, 40, 160, 176));
+    println!(
+        "[hair_shadow] behind-face darkened_count={hidden_count} max_delta={hidden_max_delta:.2} face_region_delta={hidden_face_delta:.2}"
+    );
+    assert_eq!(
+        hidden_count, 0,
+        "hair behind the face must not darken any face pixel, got {hidden_count} pixels"
+    );
+    assert!(
+        hidden_face_delta <= 1.0,
+        "hidden back hair must leave the tilted face pixel-identical, got delta {hidden_face_delta:.2}"
+    );
+
+    // Sanity: front hair with the same tilted face still casts a real shadow,
+    // proving the depth-tested mask pass still writes visible front hair.
+    let front_off = render_hair_scene(&HairSceneParams {
+        global_hair_shadow: false,
+        camera_hair_shadow: false,
+        quality: AnimeQualityPreset::PcHigh,
+        hair_marker: true,
+        proxy_quad: false,
+        hair_behind: false,
+        tilted_face: true,
+        light_dir: light_right,
+        file_name: "hair_shadow_tilted_front_off.png",
+    });
+    let front_on = render_hair_scene(&HairSceneParams {
+        global_hair_shadow: true,
+        camera_hair_shadow: true,
+        quality: AnimeQualityPreset::PcHigh,
+        hair_marker: true,
+        proxy_quad: false,
+        hair_behind: false,
+        tilted_face: true,
+        light_dir: light_right,
+        file_name: "hair_shadow_tilted_front_on.png",
+    });
+    let (front_count, _, front_max_delta) = darkened_stats(&front_off, &front_on);
+    println!("[hair_shadow] front tilted-face count={front_count} max_delta={front_max_delta:.2}");
+    assert!(
+        front_count > 150,
+        "front hair must still cast a visible shadow with depth-tested mask pass, got {front_count}"
     );
 }

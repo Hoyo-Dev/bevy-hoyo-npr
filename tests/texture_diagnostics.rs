@@ -1410,6 +1410,9 @@ fn parse_material_config(value: &JsonValue) -> AnimeMaterialConfig {
         matcap_tint: parse_rgb(value.key("matcap_tint")),
         matcap_layers: u32::try_from(value.i64("matcap_layers")).expect("matcap_layers"),
         ramp_shadow_range: value.f64("ramp_shadow_range") as f32,
+        hair_shininess: 16.0,
+        face_shadow_day_tint: None,
+        face_shadow_night_tint: None,
     }
 }
 

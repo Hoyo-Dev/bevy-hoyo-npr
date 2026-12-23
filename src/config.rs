@@ -346,6 +346,51 @@ impl AnimeOutlineWeightChannel {
 }
 
 /// Material configuration shared by both presets.
+///
+/// # Colors and color space
+///
+/// All RGB fields (`specular_color`, `matcap_tint`, `face_shadow_day_tint`,
+/// `face_shadow_night_tint`) are **Linear RGB**, matching the rest of Bevy.
+/// Blender/UI color pickers usually display sRGB-encoded values; convert them
+/// with [`crate::srgb_to_linear_rgb`] before assigning them here (the outline
+/// palette has dedicated `with_outline_palette_srgb*` helpers on
+/// [`crate::AnimeCharacterMaterial`]).
+///
+/// # Genshin `HairSpec` (`packed_map_b`, role `HairSpec`)
+///
+/// The sampled `HairSpec` texel is interpreted after `swizzle_packed_map_b`:
+///
+/// - `R` = primary hair-highlight lobe mask (`[0, 1]`, neutral `1.0` = fully on;
+///   `0.0` disables the primary lobe). It is **not** an overall highlight
+///   multiplier.
+/// - `G` = tangent shift (`[0, 1]`, neutral `0.5`; the shader uses `G - 0.5`).
+/// - `B` = secondary (anisotropic) lobe mask (`[0, 1]`, neutral `0.5`;
+///   `0.0` disables the secondary lobe).
+/// - `A` = reserved (`1.0`).
+///
+/// Overall highlight strength is `specular_color.rgb * specular_intensity *
+/// LightMap.r`; highlight width is controlled by [`Self::hair_shininess`].
+///
+/// ## Blender PrimoToon → `bevy_hoyo_npr` mapping
+///
+/// | Blender parameter | `bevy_hoyo_npr` |
+/// | --- | --- |
+/// | `SP Color` | [`Self::specular_color`] (convert sRGB → Linear if the panel value is sRGB) |
+/// | `SP Multiplier × MT Specular Scale` | [`Self::specular_intensity`] |
+/// | `SP Shininess` | [`Self::hair_shininess`] (default `16.0`; `5.4` reproduces the Blender soft wide band) |
+/// | `HairSpec.R` | `1.0` = primary lobe fully enabled |
+/// | `HairSpec.G` | `0.5` = zero tangent shift |
+/// | `HairSpec.B` | `0.5` = secondary lobe neutral / enabled as authored |
+///
+/// # Face independent shadow tint
+///
+/// [`Self::face_shadow_day_tint`] / [`Self::face_shadow_night_tint`] are
+/// optional Linear RGB shadow colors for `Face` materials. `None` (default)
+/// keeps the existing `ramp_lut` sampling path pixel-identical. When either
+/// tint is set, the `Face` diffuse ramp color is replaced by a soft tint
+/// factor interpolated between `[1, 1, 1]` and the day/night-blended
+/// `shadow_tint` using the FaceSDF shadow factor (existing FaceSDF threshold,
+/// edge softening and external-shadow floor logic stay intact).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 #[reflect(Clone)]
 pub struct AnimeMaterialConfig {
@@ -353,11 +398,26 @@ pub struct AnimeMaterialConfig {
     pub swizzle_packed_map_b: ChannelSwizzle,
     pub packed_map_b_role: PackedMapBRole,
     pub material_kind: AnimeMaterialKind,
+    /// Linear RGB specular tint (`SP Color` in Blender terms).
     pub specular_color: [f32; 3],
+    /// Overall specular multiplier (`SP Multiplier × MT Specular Scale`).
     pub specular_intensity: f32,
     pub matcap_tint: [f32; 3],
     pub matcap_layers: u32,
     pub ramp_shadow_range: f32,
+    /// Analytic hair highlight exponent (`SP Shininess`). Default `16.0` keeps
+    /// the existing behavior pixel-identical. Values `<= 0.0` (or non-finite)
+    /// fall back to `16.0`; values below `1.0` are clamped to `1.0` by the
+    /// highlight formula. `5.4` matches the Blender soft wide hair band.
+    pub hair_shininess: f32,
+    /// Optional Linear RGB `Face` day-side shadow tint (Blender
+    /// `Warm Shadow Color`, e.g. `[0.9765, 0.8027, 0.8027]`). Default `None`
+    /// keeps the `ramp_lut` Face path unchanged.
+    pub face_shadow_day_tint: Option<[f32; 3]>,
+    /// Optional Linear RGB `Face` night-side shadow tint (Blender
+    /// `Cold Shadow Color`, e.g. `[0.9118, 0.7844, 0.7844]`). Default `None`
+    /// keeps the `ramp_lut` Face path unchanged.
+    pub face_shadow_night_tint: Option<[f32; 3]>,
 }
 
 impl AnimeMaterialConfig {
@@ -385,6 +445,9 @@ impl Default for AnimeMaterialConfig {
             matcap_tint: [1.0, 1.0, 1.0],
             matcap_layers: 4,
             ramp_shadow_range: 0.5,
+            hair_shininess: 16.0,
+            face_shadow_day_tint: None,
+            face_shadow_night_tint: None,
         }
     }
 }
@@ -964,6 +1027,9 @@ mod tests {
         assert_eq!(config.matcap_tint, [1.0, 1.0, 1.0]);
         assert_eq!(config.matcap_layers, 4);
         assert_eq!(config.ramp_shadow_range, 0.5);
+        assert_eq!(config.hair_shininess, 16.0);
+        assert_eq!(config.face_shadow_day_tint, None);
+        assert_eq!(config.face_shadow_night_tint, None);
     }
 
     /// Deterministic zero-dependency encoding used to verify that every
@@ -973,8 +1039,17 @@ mod tests {
     fn encode_config(config: &AnimeMaterialConfig) -> String {
         let swizzle_a = config.swizzle_packed_map_a.channel_strs().join(",");
         let swizzle_b = config.swizzle_packed_map_b.channel_strs().join(",");
+        let encode_opt_rgb = |rgb: Option<[f32; 3]>| match rgb {
+            Some(rgb) => format!(
+                "{},{},{}",
+                rgb[0].to_bits(),
+                rgb[1].to_bits(),
+                rgb[2].to_bits()
+            ),
+            None => "none".to_string(),
+        };
         format!(
-            "{swizzle_a};{swizzle_b};{};{};{},{},{};{};{},{},{};{};{}",
+            "{swizzle_a};{swizzle_b};{};{};{},{},{};{};{},{},{};{};{};{};{};{}",
             config.packed_map_b_role.as_str(),
             config.material_kind.as_str(),
             config.specular_color[0].to_bits(),
@@ -986,6 +1061,9 @@ mod tests {
             config.matcap_tint[2].to_bits(),
             config.matcap_layers,
             config.ramp_shadow_range.to_bits(),
+            config.hair_shininess.to_bits(),
+            encode_opt_rgb(config.face_shadow_day_tint),
+            encode_opt_rgb(config.face_shadow_night_tint),
         )
     }
 
@@ -995,7 +1073,7 @@ mod tests {
         }
 
         let parts: Vec<&str> = encoded.split(';').collect();
-        assert_eq!(parts.len(), 9);
+        assert_eq!(parts.len(), 12);
         let swizzle = |value: &str| {
             let channels: Vec<&str> = value.split(',').collect();
             assert_eq!(channels.len(), 4);
@@ -1011,6 +1089,13 @@ mod tests {
                 decode_f32(components[2]),
             ]
         };
+        let opt_rgb = |value: &str| {
+            if value == "none" {
+                None
+            } else {
+                Some(rgb(value))
+            }
+        };
         AnimeMaterialConfig {
             swizzle_packed_map_a: swizzle(parts[0]),
             swizzle_packed_map_b: swizzle(parts[1]),
@@ -1021,6 +1106,9 @@ mod tests {
             matcap_tint: rgb(parts[6]),
             matcap_layers: parts[7].parse::<u32>().expect("u32 layers"),
             ramp_shadow_range: decode_f32(parts[8]),
+            hair_shininess: decode_f32(parts[9]),
+            face_shadow_day_tint: opt_rgb(parts[10]),
+            face_shadow_night_tint: opt_rgb(parts[11]),
         }
     }
 
@@ -1050,6 +1138,9 @@ mod tests {
             matcap_tint: [0.5, 0.6, 0.7],
             matcap_layers: 6,
             ramp_shadow_range: 0.35,
+            hair_shininess: 5.4,
+            face_shadow_day_tint: Some([0.9765, 0.8027, 0.8027]),
+            face_shadow_night_tint: Some([0.9118, 0.7844, 0.7844]),
         };
         let encoded = encode_config(&custom);
         let decoded = decode_config(&encoded);
@@ -1082,9 +1173,12 @@ mod tests {
                 "matcap_tint",
                 "matcap_layers",
                 "ramp_shadow_range",
+                "hair_shininess",
+                "face_shadow_day_tint",
+                "face_shadow_night_tint",
             ]
         );
-        assert_eq!(struct_ref.field_len(), 9);
+        assert_eq!(struct_ref.field_len(), 12);
 
         let cloned: AnimeMaterialConfig = reflected
             .reflect_clone()

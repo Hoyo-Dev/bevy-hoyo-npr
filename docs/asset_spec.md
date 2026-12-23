@@ -94,12 +94,37 @@
 
 | 通道 | 语义 | 取值 / 约定 |
 | --- | --- | --- |
-| `R` | 头发主高光遮罩（`hair_spec_mask`） | `[0, 1]`，0 = 无高光；乘入头发专属高光项 |
-| `G` | 高光位移/层偏移（`hair_spec_shift`） | `[0, 1]`，0.5 = 中性；`(G - 0.5)` 作为高光采样层偏移 |
-| `B` | 次高光/各向异性强度（`hair_spec_secondary`） | `[0, 1]`，0 = 无次高光 |
+| `R` | 头发主高光遮罩（`hair_spec_mask`，主瓣） | `[0, 1]`，中性值 = **`1.0`**（主瓣全开）；`0` = 关闭主瓣。**不是**整体高光倍率 |
+| `G` | 高光位移/层偏移（`hair_spec_shift`） | `[0, 1]`，中性 = **`0.5`**；shader 使用 `(G - 0.5)` 作为切线偏移 |
+| `B` | 次高光/各向异性遮罩（`hair_spec_secondary`，副瓣） | `[0, 1]`，中性 = **`0.5`**；`0` = 关闭副瓣；shader 副瓣贡献再乘 `0.5` |
 | `A` | 保留 | 必须为 `1.0` |
 
 - 材质 `kind = Hair` 且预设 Genshin 时绑定；Linear、无有损压缩。
+- 着色公式（冻结，`anime_material.wesl` 与 `shading_ref::eval_genshin_pixel` 一致）：
+  - 整体高光强度 = `specular_color.rgb * specular_intensity * LightMap.r`；
+  - 硬边高光 = `specular_color.rgb * specular_intensity * LightMap.r * hard_spec`；
+  - 解析丝发高光 = `specular_color.rgb * specular_intensity * LightMap.r * analytic_hair_highlight(tangent, normal, half_dir, hair_shininess, G - 0.5, R, B)`；
+  - 高光带宽度由 `AnimeMaterialConfig.hair_shininess`（uniform）控制，默认 `16.0`；`<= 0.0` 回退到 `16.0`。
+- **Blender PrimoToon → `bevy_hoyo_npr` 完整映射表**：
+
+| Blender 参数/贴图 | `bevy_hoyo_npr` 对应 |
+| --- | --- |
+| `SP Color`（面板值，通常为 sRGB） | `AnimeMaterialConfig.specular_color`（Linear RGB；若从 Blender 面板直接取色，先经 `srgb_to_linear_rgb` 解码） |
+| `SP Multiplier × MT Specular Scale` | `AnimeMaterialConfig.specular_intensity`（例如 `0.05 × 1.5 = 0.075`） |
+| `SP Shininess`（如 Blender 实测 `5.4`） | `AnimeMaterialConfig.hair_shininess`（默认 `16.0`，设为 `5.4` 得宽软丝滑高光带） |
+| `HairSpec.R` | `1.0` = 主瓣全开（中性）；不要把它当整体强度，倍率交给 `specular_intensity` |
+| `HairSpec.G` | `0.5` = 零切线偏移（中性） |
+| `HairSpec.B` | `0.5` = 副瓣中性（按贴图遮罩启用） |
+
+### 3.4.1 Genshin 描边色板 `outline_palette` 色彩空间契约
+
+- `AnimeCharacterMaterial.outline_palette: Option<[[f32; 3]; 5]>` 的每个元素始终是 **Linear RGB**，与 Bevy 其它颜色字段一致；`anime_outline.wesl` 直接把该数值写入 Linear 渲染目标，不做任何运行时 sRGB 解码或光照压暗。
+- `None` 使用内置 `GENSHIN_OUTLINE_PALETTE`（Linear）；`with_outline_palette(Some(..))` 按 Linear 原样设置（用于已有 Linear 常量或 GPU 测试）。
+- Blender 节点面板 / 美术取色器给出的描边色通常是 **sRGB** 显示值，直接按 Linear 传入会明显偏亮（如粉色）。请使用构造期 CPU 转换 API：
+  - `AnimeCharacterMaterial::with_outline_palette_srgb(palette)`：仅做 sRGB → Linear 解码；
+  - `AnimeCharacterMaterial::with_outline_palette_srgb_scaled(palette, darken)`：先 sRGB → Linear 解码，再整体乘 `darken`（如 `0.72` 近似 Blender `Group.001` Ambient/Lit/Shadow 压暗）；
+  - 独立辅助函数：`srgb_to_linear_channel` / `srgb_to_linear_rgb` / `outline_palette_darken`。
+- 转换全部在构造期 CPU 完成，**零额外 uniform / 绑定**，也不改变 `anime_outline.wesl` 的 palette 输出路径；既有 Linear 契约与测试保持兼容。
 
 ### 3.5 `FaceSDF` 面部阈值图（绑定到 `packed_map_b`，`role = FaceSdf`，双预设通用）
 
@@ -111,6 +136,18 @@
   - 水平翻转：`u = if dot(R, L) > 0.0 { 1.0 - uv.x } else { uv.x }`，`v = uv.y`；取 `T = sample(face_sdf, (u, v)).r`。
   - 阴影判定：`s > T` 进入阴影；边界使用软过渡以实现平滑移动（具体软宽度由共享 `sdf.wesl` 实现，但不得改变 `s`/`T` 的定义与比较方向）。
 - Golden `face_sdf.png` 排布：按确定性公式填满 0..65535（至少包含 0 与 65535 两端像素，且沿 U/V 变化平滑），manifest 注明 `role = "face_sdf"`；生成器自测包含已知坐标像素值断言。
+
+#### 3.5.1 Face 独立柔和阴影色（可选，替代合成 `Face_Shadow_Ramp`）
+
+- `AnimeMaterialConfig` 可选字段（默认均为 `None`，保持既有 `Face` 走 `ramp_lut` 采样路径 **100% 像素一致**）：
+  - `face_shadow_day_tint: Option<[f32; 3]>`：Linear RGB 白天阴影色（例如 Blender `HoYoverse - GI Face` 的 `Warm Shadow Color [0.9765, 0.8027, 0.8027]`）；
+  - `face_shadow_night_tint: Option<[f32; 3]>`：Linear RGB 夜晚阴影色（例如 `Cold Shadow Color [0.9118, 0.7844, 0.7844]`）。
+- 当材质为 `Face`（`material_kind = Face`，`FACE_SDF_ENABLED` 生效）且任一 tint 为 `Some` 时：
+  1. 按 `AnimeDayNight.weight`（clamp `[0, 1]`）在 day/night tint 间线性插值得到 `shadow_tint`；未设置的一侧按 `[1, 1, 1]` 处理（若只设一侧且另一侧需要同色，请显式同时设置两端）；
+  2. 使用原有 `FaceSDF` 阴影因子 `face_shadow`（保留阈值 `s > T`、`FACE_SDF_SOFTNESS = 0.1` 软过渡与水平翻转），计算 `tint_factor = mix([1, 1, 1], shadow_tint, face_shadow)`；
+  3. 以 `tint_factor` 取代该 `Face` 的 `ramp_color` 乘到 `base_color`：`diffuse = base_color * tint_factor`（ZZZ 仍再乘 AO）；外部场景/接触阴影的 `FACE_SHADOW_MAX_DARKENING` 底限逻辑（FACE-03）与头发屏幕空间阴影保持原样。
+- 双预设（Genshin `ramp_lut` 10 行 / ZZZ 5×5 图集）均按上述规则覆盖 `Face` 的 ramp 颜色；非 `Face` 材质不受影响。
+- Uniform 打包（`AnimeMaterialUniform`，bindless 与非 bindless 共用同一 WGSL struct）：`face_shadow_day.rgb` / `face_shadow_night.rgb` 存 Linear RGB，`.w` 为启用标记（`1.0` = 启用，`0.0` = 未设置，未设置时 rgb 填 `[1, 1, 1]`）。`hair_shininess` 与 tints 组成的扩展 uniform 大小 144 字节，对齐满足 16 字节 stride；`hair_shininess` 默认 `16.0`。
 
 ### 3.6 ZZZ `Mix1`（绑定到 `packed_map_a`）
 
@@ -377,13 +414,17 @@ glTF `materials[*].extras`（或 manifest 材质条目）使用命名空间 `"ho
       "specular_intensity": 1.0,
       "matcap_tint": [1.0, 1.0, 1.0],
       "matcap_layers": 4,
-      "ramp_shadow_range": 0.5
+      "ramp_shadow_range": 0.5,
+      "hair_shininess": 16.0,
+      "face_shadow_day_tint": null,
+      "face_shadow_night_tint": null
     }
   }
 }
 ```
 
 - `preset` 只能是 `"GenshinClassic"` 或 `"ZzzHybridPbr"`（`AnimePreset::parse`）；其他字符串报 `UnknownPreset`。
+- 末尾三项（`hair_shininess`、`face_shadow_day_tint`、`face_shadow_night_tint`）是向后兼容的可选扩展：冻结的 v1 manifest 仍可省略它们并按默认值 `16.0` / `None` / `None` 补齐（不报缺失字段）；显式提供时须类型合法（`hair_shininess` 为有限数，tint 为 3 个有限数数组或 `null`）。
 - `config` 字段名与序列化形态与 `AnimeMaterialConfig`（[`architecture.md`](architecture.md) 第 3.4 节）完全一致；缺省字段可省略（按 `Default` 补齐，manifest 中为完整展开）；未知字段/非法枚举值报 `InvalidConfig`。
 - 优先级（冲突时）：manifest 显式材质条目 > glTF 材质 `extras.hoyo_npr` >（`skein` Feature 下）材质扩展组件；同一材质出现彼此矛盾的显式来源时以更高优先级为准并记录告警/`InvalidConfig` 诊断（若字段非法）。
 

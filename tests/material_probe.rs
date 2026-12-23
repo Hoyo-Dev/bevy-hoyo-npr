@@ -286,6 +286,7 @@ fn genshin_expected_probe_rgb() -> [u8; 3] {
         specular_intensity: 1.0,
         day_night_weight: 0.0,
         ramp_shadow_range: AnimeMaterialConfig::default().ramp_shadow_range,
+        ..Default::default()
     };
     let output = eval_genshin_pixel(&input);
     let mut expected = [0u8; 3];
@@ -386,6 +387,7 @@ fn zzz_expected_probe_rgb() -> [u8; 3] {
         matcap_layers: 4,
         matcap_sample,
         has_matcap_array: true,
+        ..Default::default()
     };
     let output = eval_zzz_pixel(&input);
     println!(
