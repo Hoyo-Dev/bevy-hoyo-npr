@@ -428,10 +428,13 @@ pub fn directional_light_travel_direction(global: &GlobalTransform) -> Vec3 {
 }
 
 fn make_posm_depth_image() -> Image {
+    // Match the standard sRGB main-camera render target format so shared mesh
+    // pipelines specialized by `MeshPipelineKey` (eyebrow overlay, hair shadow
+    // proxy) remain attachment-compatible when passing over the POSM camera.
     let mut image = Image::new_target_texture(
         POSM_SHADOW_MAP_SIZE,
         POSM_SHADOW_MAP_SIZE,
-        TextureFormat::Rgba8Unorm,
+        TextureFormat::Rgba8UnormSrgb,
         None,
     );
     image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC;

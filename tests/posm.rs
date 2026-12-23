@@ -512,7 +512,6 @@ fn posm_lifecycle_releases_camera_and_texture_on_despawn() {
 fn new_posm_offscreen(
     config: OffscreenConfig,
     quality: AnimeQualityPreset,
-    add_posm_plugin: bool,
     enable_character_posm: bool,
 ) -> OffscreenApp {
     let mut app = App::new();
@@ -540,10 +539,10 @@ fn new_posm_offscreen(
         GltfPlugin::default(),
         PbrPlugin::default(),
     ));
+    // `AnimeCharacterPlugin` now composes `AnimeFacePlugin`, which mounts
+    // `CharacterCloseupShadowPlugin` exactly once by default; the native CSM
+    // reference scene disables POSM through `enable_character_posm = false`.
     app.add_plugins(AnimeCharacterPlugin);
-    if add_posm_plugin {
-        app.add_plugins(CharacterCloseupShadowPlugin);
-    }
     app.add_plugins(ScheduleRunnerPlugin::run_once());
 
     while app.plugins_state() == PluginsState::Adding {
@@ -788,11 +787,10 @@ fn offscreen_posm_sharpens_closeup_shadow_without_double_darkening() {
         ..OffscreenConfig::default()
     };
 
-    let render_scene = |add_posm_plugin: bool, enable_character_posm: bool, file_name: &str| {
+    let render_scene = |enable_character_posm: bool, file_name: &str| {
         let mut offscreen = new_posm_offscreen(
             config.clone(),
             AnimeQualityPreset::PcHigh,
-            add_posm_plugin,
             enable_character_posm,
         );
         let receiver_mesh = offscreen
@@ -839,9 +837,9 @@ fn offscreen_posm_sharpens_closeup_shadow_without_double_darkening() {
         capture_save(&mut offscreen, file_name)
     };
 
-    let native_csm = render_scene(false, true, "face04_posm_native_csm.png");
-    let posm_on = render_scene(true, true, "face04_posm_on.png");
-    let posm_disabled = render_scene(true, false, "face04_posm_off.png");
+    let native_csm = render_scene(false, "face04_posm_native_csm.png");
+    let posm_on = render_scene(true, "face04_posm_on.png");
+    let posm_disabled = render_scene(false, "face04_posm_off.png");
 
     let disabled_delta = max_channel_delta(&native_csm, &posm_disabled);
     println!("[face04] disabled_vs_native_max_delta={disabled_delta:.3}");

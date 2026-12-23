@@ -254,7 +254,9 @@ fn new_hair_offscreen(
         GltfPlugin::default(),
         PbrPlugin::default(),
     ));
-    app.add_plugins((AnimeCharacterPlugin, HairShadowPlugin));
+    // `AnimeCharacterPlugin` now composes `AnimeFacePlugin`, which mounts
+    // `HairShadowPlugin` exactly once by default.
+    app.add_plugins(AnimeCharacterPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_once());
 
     while app.plugins_state() == PluginsState::Adding {
