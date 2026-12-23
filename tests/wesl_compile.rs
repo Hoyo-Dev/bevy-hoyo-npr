@@ -863,12 +863,12 @@ fn anime_material_wesl_compiles_with_bevy_pipeline_defs() {
 fn face_uniform_uses_independent_binding_and_keeps_texture_slots() {
     let material_source = include_str!("../src/material/anime_material.rs");
     assert!(
-        material_source.contains("#[uniform(13, AnimeFaceUniform, binding_array(11))]"),
-        "AnimeFaceUniform must bind independently at binding 13 (bindless buffer array 11)"
+        material_source.contains("#[data(13, AnimeFaceUniform, binding_array(11))]"),
+        "AnimeFaceUniform must bind independently at binding 13 (bindless data array 11)"
     );
     assert!(
-        material_source.contains("#[uniform(0, AnimeMaterialUniform, binding_array(10))]"),
-        "AnimeMaterialUniform must keep binding 0 (bindless buffer array 10)"
+        material_source.contains("#[data(0, AnimeMaterialUniform, binding_array(10))]"),
+        "AnimeMaterialUniform must keep binding 0 (bindless data array 10)"
     );
     assert!(
         material_source.contains("#[bindless(index_table(range(0..14)))]"),

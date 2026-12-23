@@ -133,8 +133,8 @@ fn material_slot_budget_stays_within_six_textures_and_six_samplers() {
     );
 
     // Bindless layout: index table 0..14, uniform buffer arrays at 10/11.
-    assert!(material_source.contains("#[uniform(0, AnimeMaterialUniform, binding_array(10))]"));
-    assert!(material_source.contains("#[uniform(13, AnimeFaceUniform, binding_array(11))]"));
+    assert!(material_source.contains("#[data(0, AnimeMaterialUniform, binding_array(10))]"));
+    assert!(material_source.contains("#[data(13, AnimeFaceUniform, binding_array(11))]"));
     assert!(material_source.contains("#[bindless(index_table(range(0..14)))]"));
     assert_eq!(
         anime_material_bindless_slot_count(),

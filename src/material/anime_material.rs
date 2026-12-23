@@ -193,14 +193,18 @@ impl Default for AnimeMaterialUniform {
 /// and six sampler bindings (2, 4, 6, 8, 10, 12).
 ///
 /// Bevy 0.20 bindless adaptation (PERF-01): the two uniforms are declared at
-/// struct level so `#[bindless]` can promote them to buffer binding arrays at
-/// bindings 10 (`AnimeMaterialUniform`) and 11 (`AnimeFaceUniform`), while the
-/// non-bindless layout keeps the frozen `@binding(0)` and `@binding(13)`.
-/// The bindless index table at binding 0 covers the 14 frozen entries (0..14).
+/// struct level with `#[data]` so `#[bindless]` can promote them to data buffer
+/// arrays at bindings 10 (`AnimeMaterialUniform`) and 11 (`AnimeFaceUniform`),
+/// while the non-bindless layout keeps the frozen `@binding(0)` and
+/// `@binding(13)`. `#[data]` (the same attribute StandardMaterial uses) is
+/// required so Bevy updates the bindless data buffer in place; raw `#[uniform]`
+/// arrays are reallocated every frame and do not stay coherent across multiple
+/// materials in one slab. The bindless index table at binding 0 covers the 14
+/// frozen entries (0..14).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(AnimeMaterialKey)]
-#[uniform(0, AnimeMaterialUniform, binding_array(10))]
-#[uniform(13, AnimeFaceUniform, binding_array(11))]
+#[data(0, AnimeMaterialUniform, binding_array(10))]
+#[data(13, AnimeFaceUniform, binding_array(11))]
 #[bindless(index_table(range(0..14)))]
 pub struct AnimeCharacterMaterial {
     pub uniform: AnimeMaterialUniform,
