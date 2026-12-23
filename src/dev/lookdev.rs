@@ -173,18 +173,44 @@ pub fn sun_rotation(azimuth_deg: f32, elevation_deg: f32) -> Quat {
 
 /// Synchronize the virtual sun with the main `DirectionalLight` transform and
 /// copy the day/night weight into the [`AnimeDayNight`] resource.
+///
+/// The sync is edge-triggered: the plugin only takes control of scene lights
+/// and [`AnimeDayNight`] when the Look-Dev sun/day-night controls are
+/// explicitly changed from their defaults. This keeps `#[cfg(feature = "dev")]`
+/// builds from overwriting application/test light rigs every frame when no
+/// interactive Look-Dev edit has happened.
 pub fn apply_lookdev_controls_system(
     state: Res<AnimeLookDevState>,
     mut day_night: ResMut<AnimeDayNight>,
     mut lights: Query<&mut Transform, With<DirectionalLight>>,
+    mut last_sun: Local<Option<(u32, u32)>>,
+    mut last_day_night: Local<Option<u32>>,
 ) {
-    let rotation = sun_rotation(state.sun_azimuth_deg, state.sun_elevation_deg);
-    for mut transform in &mut lights {
-        transform.rotation = rotation;
+    let defaults = AnimeLookDevState::default();
+    let previous_sun = last_sun.get_or_insert((
+        defaults.sun_azimuth_deg.to_bits(),
+        defaults.sun_elevation_deg.to_bits(),
+    ));
+    let current_sun = (
+        state.sun_azimuth_deg.to_bits(),
+        state.sun_elevation_deg.to_bits(),
+    );
+    if *previous_sun != current_sun {
+        *previous_sun = current_sun;
+        let rotation = sun_rotation(state.sun_azimuth_deg, state.sun_elevation_deg);
+        for mut transform in &mut lights {
+            transform.rotation = rotation;
+        }
     }
+
     let weight = state.clamped_day_night_weight();
-    if day_night.weight != weight {
-        day_night.weight = weight;
+    let previous_weight = last_day_night.get_or_insert(defaults.day_night_weight.to_bits());
+    let current_weight = weight.to_bits();
+    if *previous_weight != current_weight {
+        *previous_weight = current_weight;
+        if day_night.weight != weight {
+            day_night.weight = weight;
+        }
     }
 }
 
@@ -405,6 +431,29 @@ mod tests {
         );
         let day_night = app.world().resource::<AnimeDayNight>();
         assert!((day_night.weight - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn default_controls_do_not_override_scene_light_or_day_night() {
+        let mut app = test_app();
+        app.insert_resource(AnimeDayNight { weight: 0.4 });
+        let light = app
+            .world_mut()
+            .spawn((DirectionalLight::default(), Transform::default()))
+            .id();
+        app.update();
+        app.update();
+
+        let transform = app.world().entity(light).get::<Transform>().unwrap();
+        assert_eq!(
+            transform.rotation,
+            Quat::IDENTITY,
+            "default Look-Dev state must not overwrite existing scene light transforms"
+        );
+        assert!(
+            (app.world().resource::<AnimeDayNight>().weight - 0.4).abs() < 1e-6,
+            "default Look-Dev state must not overwrite an existing AnimeDayNight weight"
+        );
     }
 
     #[test]

@@ -443,6 +443,86 @@ impl Default for AnimeCameraPreset {
     }
 }
 
+/// Resolved feature matrix for one quality grade (`docs/architecture.md` §6.2).
+///
+/// Each field corresponds one-to-one with a row of the three-tier matrix.
+/// [`AnimeQualityPreset::features`] returns the full grade capability matrix;
+/// [`AnimeQualityFeatures::effective_with`] intersects the camera-side
+/// [`AnimeCameraPreset`] booleans (which may only disable features, never
+/// enable them beyond the grade).
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[reflect(Clone)]
+pub struct AnimeQualityFeatures {
+    /// Camera MSAA is forced to `Msaa::Off`.
+    pub msaa_off: bool,
+    /// Camera tonemapping is forced to `Tonemapping::Linear`.
+    pub tonemapping_linear: bool,
+    /// `DepthPrepass` is mounted.
+    pub depth_prepass: bool,
+    /// `NormalPrepass` is mounted.
+    pub normal_prepass: bool,
+    /// Screen-space depth edge light inside the main material.
+    pub depth_edge_light: bool,
+    /// `HairMaskPass` (`R8Unorm`) runs.
+    pub hair_mask_pass: bool,
+    /// Screen-space bang shadow is sampled in the main material.
+    pub screen_space_hair_shadow: bool,
+    /// `AnimeHairShadowProxy` multiply-blend proxy pass runs when proxy meshes exist.
+    pub hair_shadow_proxy: bool,
+    /// Independent depth-stencil `EyebrowOverlayPass` runs.
+    pub eyebrow_overlay: bool,
+    /// Bevy `ContactShadows` and light contact shadows are active.
+    pub contact_shadows: bool,
+    /// Optional `CharacterCloseupShadowPlugin` (POSM) close-up shadow path.
+    pub character_posm: bool,
+    /// `LogcLutPass` post-process runs when a LUT handle is provided.
+    pub logc_lut: bool,
+    /// `AnimeOutlinePhase` is active.
+    pub outline: bool,
+    /// Outline uses the full FOV/depth-equal-width path (`WebLow` keeps only
+    /// the basic outline with fixed vertex weights).
+    pub outline_full_fov: bool,
+    /// `matcap_array` / `HAS_MATCAP_ARRAY` is enabled (`WebLow` falls back to
+    /// the neutral MatCap `[1, 1, 1]`).
+    pub matcap_array: bool,
+    /// Bevy bindless material resources are allowed (device capability checks
+    /// still apply; `WebLow` always uses the non-bindless CPU path).
+    pub bindless: bool,
+    /// Main material dual-preset shading (`GenshinClassic` + `ZzzHybridPbr`).
+    pub dual_preset: bool,
+}
+
+impl AnimeQualityFeatures {
+    /// Intersect the grade matrix with a camera preset.
+    ///
+    /// Camera booleans can only further disable features; a `false` switch is
+    /// never re-enabled by the quality grade. `enable_hair_shadow` is the
+    /// master switch for the screen-space mask and `AnimeHairShadowProxy`
+    /// proxy pass, so `MobileMedium` keeps the proxy path enabled while its
+    /// screen-space mask stays off. Camera-agnostic rows (`Msaa::Off`,
+    /// `Tonemapping::Linear`, prepasses, `matcap_array`, bindless and dual
+    /// presets) are left at the grade capability value.
+    ///
+    /// The LogC LUT row reflects only the quality/camera switches here; the
+    /// runtime pass additionally requires a `Some(logc_lut)` handle (see
+    /// `logc_lut_plan`).
+    pub fn effective_with(self, camera: &AnimeCameraPreset) -> Self {
+        Self {
+            depth_edge_light: self.depth_edge_light && camera.enable_depth_edge_light,
+            hair_mask_pass: self.hair_mask_pass && camera.enable_hair_shadow,
+            screen_space_hair_shadow: self.screen_space_hair_shadow && camera.enable_hair_shadow,
+            hair_shadow_proxy: self.hair_shadow_proxy && camera.enable_hair_shadow,
+            eyebrow_overlay: self.eyebrow_overlay && camera.enable_eyebrow_overlay,
+            contact_shadows: self.contact_shadows && camera.enable_contact_shadows,
+            character_posm: self.character_posm && camera.enable_character_posm,
+            logc_lut: self.logc_lut && camera.enable_logc_lut,
+            outline: self.outline && camera.enable_outline,
+            outline_full_fov: self.outline_full_fov && camera.enable_outline,
+            ..self
+        }
+    }
+}
+
 /// Three-tier quality grade (`docs/architecture.md` §4 / §6.2).
 ///
 /// Inserted as a global [`Resource`] by [`crate::AnimeCameraPresetPlugin`]
@@ -485,44 +565,146 @@ impl AnimeQualityPreset {
         }
     }
 
+    /// Resolve the complete three-tier feature matrix (§6.2).
+    pub const fn features(self) -> AnimeQualityFeatures {
+        match self {
+            Self::PcHigh => AnimeQualityFeatures {
+                msaa_off: true,
+                tonemapping_linear: true,
+                depth_prepass: true,
+                normal_prepass: true,
+                depth_edge_light: true,
+                hair_mask_pass: true,
+                screen_space_hair_shadow: true,
+                hair_shadow_proxy: true,
+                eyebrow_overlay: true,
+                contact_shadows: true,
+                character_posm: true,
+                logc_lut: true,
+                outline: true,
+                outline_full_fov: true,
+                matcap_array: true,
+                bindless: true,
+                dual_preset: true,
+            },
+            Self::MobileMedium => AnimeQualityFeatures {
+                msaa_off: true,
+                tonemapping_linear: true,
+                depth_prepass: true,
+                normal_prepass: true,
+                depth_edge_light: true,
+                hair_mask_pass: false,
+                screen_space_hair_shadow: false,
+                hair_shadow_proxy: true,
+                eyebrow_overlay: false,
+                contact_shadows: true,
+                character_posm: false,
+                logc_lut: true,
+                outline: true,
+                outline_full_fov: true,
+                matcap_array: true,
+                bindless: true,
+                dual_preset: true,
+            },
+            Self::WebLow => AnimeQualityFeatures {
+                msaa_off: true,
+                tonemapping_linear: true,
+                depth_prepass: false,
+                normal_prepass: false,
+                depth_edge_light: false,
+                hair_mask_pass: false,
+                screen_space_hair_shadow: false,
+                hair_shadow_proxy: false,
+                eyebrow_overlay: false,
+                contact_shadows: false,
+                character_posm: false,
+                logc_lut: false,
+                outline: true,
+                outline_full_fov: false,
+                matcap_array: false,
+                bindless: false,
+                dual_preset: true,
+            },
+        }
+    }
+
+    /// Effective features after intersecting with a camera-side preset.
+    pub fn effective_with(self, camera: &AnimeCameraPreset) -> AnimeQualityFeatures {
+        self.features().effective_with(camera)
+    }
+
     /// Whether the quality grade mounts `DepthPrepass` / `NormalPrepass`.
     pub const fn supports_prepass(self) -> bool {
-        !matches!(self, Self::WebLow)
+        let features = self.features();
+        features.depth_prepass && features.normal_prepass
     }
 
     /// Whether the screen-space depth edge light is available at this grade.
     pub const fn supports_depth_edge_light(self) -> bool {
-        !matches!(self, Self::WebLow)
+        self.features().depth_edge_light
     }
 
-    /// Whether the screen-space hair shadow mask is available at this grade.
+    /// Whether the screen-space `HairMaskPass` / hair shadow mask is
+    /// available at this grade.
     pub const fn supports_hair_shadow(self) -> bool {
-        matches!(self, Self::PcHigh)
+        self.features().screen_space_hair_shadow
+    }
+
+    /// Whether the screen-space `HairMaskPass` (`R8Unorm`) is available.
+    pub const fn supports_hair_mask_pass(self) -> bool {
+        self.features().hair_mask_pass
+    }
+
+    /// Whether the `AnimeHairShadowProxy` multiply-blend proxy pass is
+    /// available at this grade.
+    pub const fn supports_hair_shadow_proxy(self) -> bool {
+        self.features().hair_shadow_proxy
     }
 
     /// Whether `EyebrowOverlayPass` is available at this grade.
     pub const fn supports_eyebrow_overlay(self) -> bool {
-        matches!(self, Self::PcHigh)
+        self.features().eyebrow_overlay
     }
 
     /// Whether the outline phase is available at this grade.
     pub const fn supports_outline(self) -> bool {
-        true
+        self.features().outline
+    }
+
+    /// Whether the full FOV/depth-equal-width outline path is available
+    /// (`WebLow` keeps only the basic outline with fixed vertex weights).
+    pub const fn supports_full_outline(self) -> bool {
+        self.features().outline_full_fov
     }
 
     /// Whether `ContactShadows` is available at this grade.
     pub const fn supports_contact_shadows(self) -> bool {
-        !matches!(self, Self::WebLow)
+        self.features().contact_shadows
     }
 
     /// Whether the close-up POSM shadow plugin is available at this grade.
     pub const fn supports_character_posm(self) -> bool {
-        matches!(self, Self::PcHigh)
+        self.features().character_posm
     }
 
     /// Whether the LogC LUT post-process pass is available at this grade.
     pub const fn supports_logc_lut(self) -> bool {
-        !matches!(self, Self::WebLow)
+        self.features().logc_lut
+    }
+
+    /// Whether `matcap_array` / `HAS_MATCAP_ARRAY` is available at this grade.
+    pub const fn supports_matcap_array(self) -> bool {
+        self.features().matcap_array
+    }
+
+    /// Whether the bindless material path is allowed at this grade.
+    pub const fn supports_bindless(self) -> bool {
+        self.features().bindless
+    }
+
+    /// Whether the dual-preset main material is available at this grade.
+    pub const fn supports_dual_preset(self) -> bool {
+        self.features().dual_preset
     }
 }
 

@@ -83,7 +83,7 @@ use bevy::{
 
 use crate::components::{AnimeEyebrowOverlay, AnimeHairPart};
 
-use crate::AnimeRenderSet;
+use crate::{AnimeQualityPreset, AnimeRenderSet};
 
 use super::stencil::StencilSupport;
 
@@ -647,12 +647,34 @@ fn extract_eyebrow_overlay_phases(
     mut overlay_phases: ResMut<ViewBinnedRenderPhases<EyebrowOverlayPhase>>,
     mut queued_mask: ResMut<QueuedEyebrowMaskEntities>,
     mut queued_overlay: ResMut<QueuedEyebrowOverlayEntities>,
-    cameras: Extract<Query<(Entity, &Camera, Has<NoIndirectDrawing>), With<Camera3d>>>,
+    global_quality: Option<Extract<Res<AnimeQualityPreset>>>,
+    cameras: Extract<
+        Query<
+            (
+                Entity,
+                &Camera,
+                Has<NoIndirectDrawing>,
+                Option<&AnimeQualityPreset>,
+            ),
+            With<Camera3d>,
+        >,
+    >,
     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
 ) {
+    let fallback_quality = global_quality
+        .as_deref()
+        .map(|quality| **quality)
+        .unwrap_or_default();
     let mut live_views = MainEntityHashSet::default();
-    for (main_entity, camera, no_indirect_drawing) in &cameras {
+    for (main_entity, camera, no_indirect_drawing, camera_quality) in &cameras {
         if !camera.is_active {
+            continue;
+        }
+        // The quality grade gates the whole pass (`PcHigh` only); an inactive
+        // view is left out of `live_views` so stale bins/targets are retained
+        // away below.
+        let quality = camera_quality.copied().unwrap_or(fallback_quality);
+        if !quality.supports_eyebrow_overlay() {
             continue;
         }
         let gpu_preprocessing_mode = gpu_preprocessing_support.min(if no_indirect_drawing {
