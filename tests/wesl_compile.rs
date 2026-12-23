@@ -863,11 +863,22 @@ fn anime_material_wesl_compiles_with_bevy_pipeline_defs() {
 fn face_uniform_uses_independent_binding_and_keeps_texture_slots() {
     let material_source = include_str!("../src/material/anime_material.rs");
     assert!(
-        material_source.contains("#[uniform(13, AnimeFaceUniform)]"),
-        "AnimeFaceUniform must bind independently at binding 13"
+        material_source.contains("#[data(13, AnimeFaceUniform, binding_array(11))]"),
+        "AnimeFaceUniform must bind independently at binding 13 (bindless data array 11)"
+    );
+    assert!(
+        material_source.contains("#[data(0, AnimeMaterialUniform, binding_array(10))]"),
+        "AnimeMaterialUniform must keep binding 0 (bindless data array 10)"
+    );
+    assert!(
+        material_source.contains("#[bindless(index_table(range(0..14)))]"),
+        "AnimeCharacterMaterial must declare the 14-entry bindless index table"
     );
     let shader_source = include_str!("../src/shaders/anime_material.wesl");
+    assert!(shader_source.contains("@if(!BINDLESS) {"));
     assert!(shader_source.contains("@binding(13) var<uniform> face_uniform"));
+    assert!(shader_source.contains("@binding(10) var<storage> anime_material_array"));
+    assert!(shader_source.contains("@binding(11) var<storage> anime_face_uniform_array"));
     assert!(shader_source.contains("struct AnimeFaceUniform"));
     assert!(shader_source.contains("fn anime_face_sdf_shadow"));
     for helper in [
@@ -883,6 +894,136 @@ fn face_uniform_uses_independent_binding_and_keeps_texture_slots() {
     }
     assert_eq!(TEXTURE_SLOT_COUNT, 6);
     assert_eq!(SAMPLER_SLOT_COUNT, 6);
+}
+
+#[test]
+fn bindless_material_and_outline_wesl_compile_and_validate() {
+    let env = environment().unwrap_or_else(|err| panic!("{err}"));
+    let material_source = include_str!("../src/shaders/anime_material.wesl");
+    let outline_source = include_str!("../src/shaders/anime_outline.wesl");
+    assert!(material_source.contains("binding_array") || material_source.contains("BINDLESS"));
+    assert!(outline_source.contains("BINDLESS"));
+    assert!(
+        outline_source.contains("mesh[in.instance_index].material_and_lightmap_bind_group_slot")
+    );
+
+    let base_vertex_defs = [
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_UVS",
+        "VERTEX_UVS_A",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+    ];
+    let optional_defs = [
+        "HAS_NORMAL_MAP",
+        "HAS_MATCAP_ARRAY",
+        "FACE_SDF_ENABLED",
+        "DEPTH_EDGE_LIGHT_ENABLED",
+        "HAIR_SHADOW_ENABLED",
+    ];
+
+    let mut material_variants = 0usize;
+    for preset_def in ["PRESET_GENSHIN", "PRESET_ZZZ"] {
+        for prepass in [false, true] {
+            for all_optional in [false, true] {
+                let mut defs: Vec<&str> = vec!["BINDLESS", preset_def];
+                defs.extend(base_vertex_defs);
+                if prepass {
+                    defs.extend(["PREPASS_PIPELINE", "MAY_DISCARD", "VERTEX_UVS_A"]);
+                } else {
+                    defs.extend([
+                        "DEPTH_PREPASS",
+                        "NORMAL_PREPASS",
+                        "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
+                        "VIEW_PROJECTION_PERSPECTIVE",
+                    ]);
+                }
+                if all_optional {
+                    defs.extend(optional_defs);
+                }
+                let wgsl = compile_module_and_validate(
+                    env,
+                    ROOT_MODULE,
+                    &defs,
+                    "fn fragment",
+                    CompileOptions {
+                        imports: true,
+                        condcomp: true,
+                        visibility: false,
+                        ..Default::default()
+                    },
+                );
+                assert!(
+                    wgsl.contains("anime_material_indices"),
+                    "bindless material WGSL must declare the index table for {preset_def} prepass={prepass} optional={all_optional}"
+                );
+                assert!(
+                    wgsl.contains("binding_array"),
+                    "bindless material WGSL must use binding arrays for {preset_def} prepass={prepass} optional={all_optional}"
+                );
+                material_variants += 1;
+            }
+        }
+    }
+    assert_eq!(material_variants, 8);
+
+    let outline_base_defs = [
+        "MESH_PIPELINE",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_UVS",
+        "VERTEX_UVS_A",
+        "VERTEX_TANGENTS",
+        "VERTEX_COLORS",
+        ANIME_OUTLINE_SMOOTH_NORMAL_SHADER_DEF,
+        "BINDLESS",
+    ];
+    let mut outline_variants = 0usize;
+    for preset_def in ["PRESET_GENSHIN", "PRESET_ZZZ"] {
+        for extra_defs in [&[][..], &["SKINNED", "MORPH_TARGETS"][..]] {
+            let mut defs = outline_base_defs.to_vec();
+            defs.push(preset_def);
+            defs.extend_from_slice(extra_defs);
+            let options = CompileOptions {
+                imports: true,
+                condcomp: true,
+                visibility: false,
+                ..Default::default()
+            };
+            let vertex_wgsl = compile_module_and_validate(
+                env,
+                OUTLINE_ROOT_MODULE,
+                &defs,
+                "fn vertex",
+                options.clone(),
+            );
+            let fragment_wgsl = compile_module_and_validate(
+                env,
+                OUTLINE_ROOT_MODULE,
+                &defs,
+                "fn fragment",
+                options,
+            );
+            assert!(
+                vertex_wgsl.contains("fn vertex"),
+                "bindless outline vertex entry missing for {preset_def}"
+            );
+            assert!(
+                fragment_wgsl.contains("anime_outline_material_indices"),
+                "bindless outline fragment must declare the index table for {preset_def}"
+            );
+            assert!(
+                fragment_wgsl.contains("binding_array"),
+                "bindless outline fragment must use binding arrays for {preset_def}"
+            );
+            outline_variants += 1;
+        }
+    }
+    assert_eq!(outline_variants, 4);
+    println!(
+        "[wesl_compile] validated bindless material ({material_variants} variants) and outline ({outline_variants} variants)"
+    );
 }
 
 #[test]

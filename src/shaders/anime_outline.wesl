@@ -35,6 +35,8 @@ import bevy_pbr::render::skinning;
 import bevy_pbr::render::morph;
 import bevy_pbr::render::forward_io::{Vertex, UncompressedVertex, decompress_vertex};
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
+@if(BINDLESS)
+import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
 import super::common::math::{
     apply_swizzle, half_lambert, hsv_to_rgb, rgb_to_hsv, safe_normalize, saturate,
@@ -61,11 +63,69 @@ struct AnimeMaterialUniform {
     reserved: vec3<f32>,
 }
 
+@if(BINDLESS) {
+// Bindless index table mirrors the 14 frozen material entries (0..14).
+struct AnimeOutlineMaterialIndices {
+    material: u32,
+    base_color_texture: u32,
+    base_color_sampler: u32,
+    normal_texture: u32,
+    normal_sampler: u32,
+    packed_map_a_texture: u32,
+    packed_map_a_sampler: u32,
+    packed_map_b_texture: u32,
+    packed_map_b_sampler: u32,
+    ramp_lut_texture: u32,
+    ramp_lut_sampler: u32,
+    matcap_array_texture: u32,
+    matcap_array_sampler: u32,
+    face_uniform: u32,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<storage> anime_outline_material_indices: array<AnimeOutlineMaterialIndices>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage> anime_outline_material_array: array<AnimeMaterialUniform>;
+}
+@if(!BINDLESS) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> material: AnimeMaterialUniform;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var base_color_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var packed_map_a_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var packed_map_a_sampler: sampler;
+}
+
+fn outline_material_uniform(slot: u32) -> AnimeMaterialUniform {
+    @if(BINDLESS) {
+        return anime_outline_material_array[anime_outline_material_indices[slot].material];
+    }
+    @if(!BINDLESS) {
+        return material;
+    }
+}
+
+fn outline_sample_base_color(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d[anime_outline_material_indices[slot].base_color_texture],
+            bindless_samplers_filtering[anime_outline_material_indices[slot].base_color_sampler],
+            uv,
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(base_color_texture, base_color_sampler, uv);
+    }
+}
+
+fn outline_sample_packed_map_a(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d[anime_outline_material_indices[slot].packed_map_a_texture],
+            bindless_samplers_filtering[anime_outline_material_indices[slot].packed_map_a_sampler],
+            uv,
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(packed_map_a_texture, packed_map_a_sampler, uv);
+    }
+}
 
 // Per-mesh outline settings uniform at group 4, binding 0.
 // `params = (width, depth_min, depth_max, z_bias)`.
@@ -120,6 +180,7 @@ struct OutlineOutput {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) @interpolate(flat) outline_weight: f32,
+    @location(4) @interpolate(flat) instance_index: u32,
 }
 
 fn outline_to_mesh_vertex(vertex_in: OutlineVertex) -> Vertex {
@@ -371,16 +432,22 @@ fn vertex(vertex_in: OutlineVertex) -> OutlineOutput {
     out.world_normal = world_normal;
     out.uv = uv;
     out.outline_weight = outline_weight;
+    out.instance_index = vertex_in.instance_index;
     return out;
 }
 
 @fragment
 fn fragment(in: OutlineOutput) -> @location(0) vec4<f32> {
     let uv = in.uv;
-    let base_color = textureSample(base_color_texture, base_color_sampler, uv).rgb;
+    var slot = 0u;
+    @if(BINDLESS) {
+        slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    }
+    let mat = outline_material_uniform(slot);
+    let base_color = outline_sample_base_color(slot, uv).rgb;
     let packed_map_a = apply_swizzle(
-        textureSample(packed_map_a_texture, packed_map_a_sampler, uv),
-        material.swizzle_packed_map_a,
+        outline_sample_packed_map_a(slot, uv),
+        mat.swizzle_packed_map_a,
     );
     if (in.outline_weight <= 0.0) {
         discard;
