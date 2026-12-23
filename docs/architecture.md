@@ -1,6 +1,6 @@
 # 架构 ADR：`bevy_hoyo_npr` 模块边界与冻结接口
 
-状态：**已冻结（FND-02）**。所属 Epic：`#1`。配套资产规范见 [`asset_spec.md`](asset_spec.md)，背景方案见 [`plan.md`](plan.md)。
+状态：**已冻结（FND-02）**，M0–M4 已全部落地；最终验证状态与已知限制见第 10 节及 [`release_checklist.md`](release_checklist.md)。所属 Epic：`#1`。配套资产规范见 [`asset_spec.md`](asset_spec.md)，背景方案见 [`plan.md`](plan.md)。
 
 本文是后续所有实现 Issue 的唯一架构依据。凡本文冻结的类型名、字段名、枚举变体、组件名、渲染阶段顺序、Feature 语义与文件路径，后续 Issue **不得自行改名、增删或另造同义词**；确需变更时，先提出新 ADR/Issue 并经负责人评审，同时在受影响文档中显式标注冲突（参见 [`agents/domain.md`](agents/domain.md)）。
 
@@ -44,7 +44,7 @@
 | `tools/blender/` | 可选 Blender 脚本 | `bake_smooth_normals.py`、`README.md`、`headless_selftest.py`（Blender 5.2 headless 自测；本机无 Blender 时须标注“需另行验证”） | TOOL-02 |
 | `assets/fixtures/golden/` | 合成 Golden 夹具 | 目录结构、manifest 与生成约束见 [`asset_spec.md`](asset_spec.md) 第 8~10 节 | FND-04 / FND-05 |
 | `tests/wesl_compile.rs` | WESL 编译验证 | 使用 `wesl 0.6.0` + `naga 30.0.2` 做无 GPU 编译校验，见第 7.2 节 | FND-06 |
-| `examples/` | 集成示例 | `dual_preset.rs`（M1）、`outline_lab.rs`（M2）、`face_lab.rs`（M3），文件名冻结 | MAT-08 / OUT-05 / FACE-05 |
+| `examples/` | 集成示例 | `smoke.rs`、`dual_preset.rs`（M1）、`outline_lab.rs`（M2）、`face_lab.rs`（M3）、`quality_tiers.rs`（M4）、`lookdev.rs`（`dev`，M4）、`gen_golden_fixtures.rs`（Golden 再生）；前三个渲染示例文件名冻结 | MAT-08 / OUT-05 / FACE-05 / PERF-02 / TOOL-03 |
 
 ### 2.2 公共 API 与插件入口
 
@@ -456,13 +456,20 @@ impl StencilSupport {
 | TOOL-03 `#36` | `Reflect`/`skein` 注册完整性、`src/dev/lookdev.rs`、`.meta` 模板文档 |
 | DOC-01 `#37` | 本文、[`asset_spec.md`](asset_spec.md)、README 与验证状态收口 |
 
-## 10. 验证状态与未决风险
+## 10. 最终验证状态与未决风险（DOC-01 收口）
 
-- 本 ADR 与 [`asset_spec.md`](asset_spec.md) 为文档交付（FND-02），不改 Rust 源码、`Cargo.toml`/`Cargo.lock`、`scripts/` 或 `.github/`，不运行重量级编译门禁。
-- 验证状态（截至 FND-02 评审修订）：
-  - **已实测**：FND-03（`#8`，`d7c41db`，已合入 `origin/main`）完成无窗口离屏渲染夹具与冒烟测试；本机默认 Vulkan（RTX 4090）与 DX12 后端离屏渲染验证已通过。FND-07 及后续 GPU Issue 仍须按 `.\scripts\check.ps1 -Gpu` 完成其各自的 Depth-Stencil / 多阶段渲染验证；
-  - **M3 已实测硬件/格式结论**：本机默认 Vulkan 后端（NVIDIA GeForce RTX 4090）上 `Depth32FloatStencil8 = true`、`Depth24PlusStencil8 = true`，`StencilSupport::probe_render_device` 选择 `Depth32FloatStencil8`；`AnimeFacePlugin` 统一装配五个面部子插件，`AnimeCharacterPlugin` 默认单次装配。`FACE-05` `face_lab` 三档降级基线（`m3_high_full.png` / `m3_medium_proxy.png` / `m3_low_minimal.png`）已在该后端生成并通过串行 GPU 门禁回归；
-  - **需另行验证**：Blender 5.2 headless 烘焙脚本自测，由 TOOL-02 在具备 Blender 5.2 的环境验证；
-  - **需另行验证**：Web（`wasm32-unknown-unknown`/WebGPU）、Mobile（Android/iOS）与 Metal 实机行为（以及缺少 Depth-Stencil 格式时的 `ANIME_STENCIL_UNSUPPORTED` 回退实机路径），由 PERF-02/DOC-01 在对应环境验证；
-  - 本机无 Blender 5.2 或 Web/Mobile/Metal 环境时不得在收尾评论中虚报通过；GPU 相关验证状态以 FND-03/FND-07 及后续 Issue 的实测记录为准。
-- 所有后续实现 Issue 若发现 Bevy 0.20.1 API 细节与文档中的描述有出入（如具体系统标签名、`AsBindGroup` 属性语法），**不得静默偏离契约**：保持本文冻结的类型名、布局、顺序与语义不变，并在对应 Issue 中记录实现适配；若必须改变契约，先修订 ADR 并经负责人评审。
+M0–M4 全部 32 个 Issue 的实现已落地；冻结契约（类型名、6 贴图/6 采样器槽、渲染阶段顺序、Feature 语义与路径）在实现中保持不变。完整发布清单与 CI GPU 扩展方案见 [`release_checklist.md`](release_checklist.md)。
+
+- **已实测（本机 Windows 11 / Vulkan / NVIDIA GeForce RTX 4090）**：
+  - 驱动 `610.88`；`Depth32FloatStencil8 = true`、`Depth24PlusStencil8 = true`，`StencilSupport::probe_render_device` 选择 `Depth32FloatStencil8`；`AnimeFacePlugin` 统一装配五个面部子插件，`AnimeCharacterPlugin` 默认单次装配。
+  - 主材质 bindless 路径已启用；强制走非 bindless 路径（`0/262144`）与 bindless 的差异已由 `tests/bindless_regression.rs` 在 GPU 门禁中验证。
+  - M1 `dual_preset`（`m1_*`）、M2 `outline_lab`（`m2_*`）、M3 `face_lab`（`m3_*`）、M4 `quality_tiers`（`m4_tier_*`）基线均已在该后端生成，并通过串行 `.\scripts\check.ps1 -Gpu` 全量回归，零 wgpu validation error；画面输出覆盖三档质量降级与可区分性断言。
+  - `.\scripts\check.ps1` 默认全量 CPU 门禁通过（fmt + clippy `-D warnings` + `--all-features` 测试）；`cargo tree -p bevy_hoyo_npr --edges normal` 确认普通库依赖树零 `bevy_winit` / `bevy_audio` / `bevy_ui`；`hoyo-npr-tools texture-check` 校验 Golden manifest 输出 `[]` 且退出码 `0`。
+  - DX12 离屏冒烟通过（FND-03 历史实测，driver `32.0.16.1088`）；M4 三档基线未单独在 DX12 生成。
+- **需另行验证（本机缺少对应环境，不得虚报通过）**：
+  - Blender 5.2 headless 平滑法线烘焙脚本自测（`tools/blender/`；本机无 Blender 5.2 与可用 Python）。
+  - `wasm32-unknown-unknown` 编译（本机未安装 target）与浏览器 WebGPU 运行时（`WebLow`、非 bindless 回退、`ANIME_STENCIL_UNSUPPORTED` 实机路径）。
+  - Android/iOS 移动端实机（`MobileMedium`、代理发影）与 macOS/Metal 实机。
+  - 无硬件软件回退后端（lavapipe/llvmpipe/SwiftShader 等）。
+- **未决风险**：不同 GPU 后端的细微光栅化差异可能需要调整基线容差或重新生成基线；软件/移动/Web 后端上的 Depth-Stencil 格式与性能表现需在对应环境实测确认。
+- 后续若发现 Bevy 0.20.1 API 细节与本文描述有出入，**不得静默偏离契约**：保持冻结的类型名、布局、顺序与语义不变，并在对应 Issue 中记录实现适配；若必须改变契约，先修订 ADR 并经负责人评审。
