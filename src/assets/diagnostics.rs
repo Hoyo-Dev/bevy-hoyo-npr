@@ -821,9 +821,19 @@ fn validate_slot_channels_and_dimensions(
                     ),
                 );
             }
-            let (expected_width, expected_height) = match preset {
-                AnimePreset::GenshinClassic => (256, 10),
-                AnimePreset::ZzzHybridPbr => (256, 25),
+            // GenshinClassic accepts both the frozen 256x10 10-row day/night
+            // Ramp and the official 256x20 texture (each logical row is stored
+            // as two identical physical rows). The shader samples normalized
+            // row centers `(row + 0.5) / 10`, which lands exactly between the
+            // duplicate pair on a 256x20 ramp and linearly blends identical
+            // colors, so 20-row sampling is identical to 10-row sampling.
+            let size_ok = match preset {
+                AnimePreset::GenshinClassic => info.width == 256 && matches!(info.height, 10 | 20),
+                AnimePreset::ZzzHybridPbr => info.width == 256 && info.height == 25,
+            };
+            let expected = match preset {
+                AnimePreset::GenshinClassic => "256x10 or 256x20",
+                AnimePreset::ZzzHybridPbr => "256x25",
             };
             let mut reasons = Vec::new();
             if info.dimension != TextureDimension::D2 {
@@ -832,9 +842,9 @@ fn validate_slot_channels_and_dimensions(
             if info.array_layers != 1 {
                 reasons.push(format!("array_layers={} (expected 1)", info.array_layers));
             }
-            if info.width != expected_width || info.height != expected_height {
+            if !size_ok {
                 reasons.push(format!(
-                    "size={}x{} (expected {expected_width}x{expected_height} for `{}`)",
+                    "size={}x{} (expected {expected} for `{}`)",
                     info.width,
                     info.height,
                     preset.as_str()

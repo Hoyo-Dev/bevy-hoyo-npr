@@ -467,7 +467,10 @@ fn anime_face_sdf_shadow(uv: vec2<f32>, light_dir: vec3<f32>, slot: u32) -> f32 
 
 @if(PREPASS_PIPELINE)
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(
+    in: VertexOutput,
+    @builtin(front_facing) is_front_facing: bool,
+) -> @location(0) vec4<f32> {
     var slot = 0u;
     @if(BINDLESS) {
         slot = anime_material_slot(in.instance_index);
@@ -482,20 +485,28 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     // Prepass writes view-space normals (DepthPrepass / NormalPrepass).
     // Material preset and lighting branches stay in the main entry below.
+    // Back faces of double-sided materials flip their normal so both the
+    // depth-edge-light rim and the lit shading agree with the visible side.
     var normal = vec3<f32>(0.0, 0.0, 1.0);
     @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS)
-    normal = in.world_normal;
+    normal = select(-in.world_normal, in.world_normal, is_front_facing);
     return vec4<f32>(normalize(normal) * 0.5 + vec3<f32>(0.5), 1.0);
 }
 
 @if(!PREPASS_PIPELINE)
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(
+    in: VertexOutput,
+    @builtin(front_facing) is_front_facing: bool,
+) -> @location(0) vec4<f32> {
     var slot = 0u;
     @if(BINDLESS) {
         slot = anime_material_slot(in.instance_index);
     }
     let mat = anime_material_uniform(slot);
+    // Back faces of double-sided materials receive a flipped world normal so
+    // lighting on the inner side of cloth/cape cards does not turn black.
+    let world_normal = select(-in.world_normal, in.world_normal, is_front_facing);
     @if(MAY_DISCARD && VERTEX_UVS_A) {
         let discard_alpha = anime_sample_base_color(slot, in.uv).a;
         if (discard_alpha < MAY_DISCARD_ALPHA_THRESHOLD) {
@@ -543,7 +554,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             );
         }
 
-        let normal = safe_normalize(in.world_normal);
+        let normal = safe_normalize(world_normal);
         let light_dir = genshin_light_direction();
         let to_view = safe_normalize(view.world_position - in.world_position.xyz);
         let half_dir = safe_normalize(light_dir + to_view);
@@ -662,7 +673,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             mat.swizzle_packed_map_b,
         );
 
-        let normal = safe_normalize(in.world_normal);
+        let normal = safe_normalize(world_normal);
         let light_dir = genshin_light_direction();
         let to_view = safe_normalize(view.world_position - in.world_position.xyz);
         let half_dir = safe_normalize(light_dir + to_view);
@@ -757,7 +768,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         if (mat.material_kind == 1u) {
             var face_scene_visibility = anime_directional_shadow_visibility(
                 in.world_position,
-                safe_normalize(in.world_normal),
+                safe_normalize(world_normal),
                 in.position.xy,
             );
             @if(CONTACT_SHADOWS && DEPTH_PREPASS) {

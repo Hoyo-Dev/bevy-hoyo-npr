@@ -184,9 +184,13 @@ impl AnimeMaterialKey {
     pub const DEPTH_EDGE_LIGHT_ENABLED: Self = Self(1 << 6);
     /// Screen-space hair shadow is enabled.
     pub const HAIR_SHADOW_ENABLED: Self = Self(1 << 7);
+    /// Material renders both faces (`cull_mode = None`). This bit only
+    /// participates in pipeline specialization and is intentionally not part
+    /// of the WESL shader-def table.
+    pub const DOUBLE_SIDED: Self = Self(1 << 8);
 
     /// Bits reserved for future integration issues.
-    const RESERVED_MASK: u32 = !0xFF;
+    const RESERVED_MASK: u32 = !0x1FF;
     /// Preset bits (0 and 1).
     const PRESET_MASK: u32 = Self::GENSHIN_CLASSIC.0 | Self::ZZZ_HYBRID_PBR.0;
 
@@ -231,6 +235,15 @@ impl AnimeMaterialKey {
         Self(self.0 | Self::HAIR_SHADOW_ENABLED.0)
     }
 
+    /// Set or clear the double-sided specialization bit.
+    pub const fn with_double_sided(self, double_sided: bool) -> Self {
+        if double_sided {
+            Self(self.0 | Self::DOUBLE_SIDED.0)
+        } else {
+            Self(self.0 & !Self::DOUBLE_SIDED.0)
+        }
+    }
+
     /// Whether `self` has the given flag bit(s).
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -253,6 +266,7 @@ impl AnimeMaterialKey {
         has_matcap_array: bool,
         config: &AnimeMaterialConfig,
         render_features: AnimeRenderFeatures,
+        double_sided: bool,
     ) -> Self {
         let mut key = Self::from_preset(preset);
         if has_normal_map {
@@ -275,6 +289,9 @@ impl AnimeMaterialKey {
         }
         if render_features.hair_shadow {
             key = Self(key.0 | Self::HAIR_SHADOW_ENABLED.0);
+        }
+        if double_sided {
+            key = Self(key.0 | Self::DOUBLE_SIDED.0);
         }
         key
     }
@@ -336,7 +353,14 @@ mod tests {
         assert!(AnimeMaterialKey::from_bits(0).is_none());
         assert!(AnimeMaterialKey::from_bits(0b11).is_none());
         assert!(AnimeMaterialKey::from_bits(0b11 | 0b100).is_none());
-        assert!(AnimeMaterialKey::from_bits(1 << 8).is_none());
+        assert!(
+            AnimeMaterialKey::from_bits(AnimeMaterialKey::GENSHIN_CLASSIC.bits() | (1 << 8))
+                .is_some()
+        );
+        assert!(
+            AnimeMaterialKey::from_bits(AnimeMaterialKey::GENSHIN_CLASSIC.bits() | (1 << 9))
+                .is_none()
+        );
         assert_eq!(
             AnimeMaterialKey::from_bits(0b0001),
             Some(AnimeMaterialKey::GENSHIN_CLASSIC)
@@ -392,6 +416,7 @@ mod tests {
                 ..Default::default()
             },
             AnimeRenderFeatures::default(),
+            false,
         );
         let b = AnimeMaterialKey::from_parts(
             AnimePreset::GenshinClassic,
@@ -403,6 +428,7 @@ mod tests {
                 ..Default::default()
             },
             AnimeRenderFeatures::default(),
+            false,
         );
         assert_eq!(a, b);
         let mut keys = std::collections::HashSet::new();
@@ -471,6 +497,7 @@ mod tests {
                 depth_edge_light: true,
                 hair_shadow: true,
             },
+            false,
         );
         assert!(genshin_face.contains(AnimeMaterialKey::GENSHIN_CLASSIC));
         assert!(!genshin_face.contains(AnimeMaterialKey::ZZZ_HYBRID_PBR));
@@ -494,6 +521,7 @@ mod tests {
                 depth_edge_light: false,
                 hair_shadow: false,
             },
+            false,
         );
         assert!(zzz_body.contains(AnimeMaterialKey::ZZZ_HYBRID_PBR));
         assert!(!zzz_body.contains(AnimeMaterialKey::HAS_NORMAL_MAP));
@@ -515,6 +543,7 @@ mod tests {
                 depth_edge_light: true,
                 hair_shadow: true,
             },
+            false,
         );
         assert!(zzz_face.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
 
@@ -531,7 +560,44 @@ mod tests {
             false,
             &incompat_face,
             Features::default(),
+            false,
         );
         assert!(!incompat_key.contains(AnimeMaterialKey::FACE_SDF_ENABLED));
+    }
+
+    #[test]
+    fn double_sided_bit_is_independent_of_shader_def_bits_and_presets() {
+        let key = AnimeMaterialKey::GENSHIN_CLASSIC.with_double_sided(true);
+        assert!(key.contains(AnimeMaterialKey::DOUBLE_SIDED));
+        assert_eq!(
+            key.bits(),
+            AnimeMaterialKey::GENSHIN_CLASSIC.bits() | (1 << 8)
+        );
+        assert_eq!(
+            key.shader_def_names().collect::<Vec<_>>(),
+            vec!["PRESET_GENSHIN"],
+            "DOUBLE_SIDED is pipeline-only and must not emit a shader-def"
+        );
+        assert_eq!(AnimeMaterialKey::from_bits(key.bits()), Some(key));
+        assert!(
+            !key.with_double_sided(false)
+                .contains(AnimeMaterialKey::DOUBLE_SIDED)
+        );
+        assert_eq!(
+            key.with_double_sided(false),
+            AnimeMaterialKey::GENSHIN_CLASSIC
+        );
+        let derived = AnimeMaterialKey::from_parts(
+            AnimePreset::GenshinClassic,
+            false,
+            false,
+            false,
+            &AnimeMaterialConfig::default(),
+            AnimeRenderFeatures::default(),
+            true,
+        );
+        assert!(derived.contains(AnimeMaterialKey::DOUBLE_SIDED));
+        assert!(derived.contains(AnimeMaterialKey::DEPTH_EDGE_LIGHT_ENABLED));
+        assert!(derived.contains(AnimeMaterialKey::HAIR_SHADOW_ENABLED));
     }
 }

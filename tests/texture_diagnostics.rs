@@ -724,6 +724,55 @@ fn ramp_dimensions_are_exact_per_preset() {
         Some(AnimeTextureSlot::RampLut),
     );
 
+    // Official Genshin 256x20 Ramps (each logical row duplicated over two
+    // physical rows) are accepted as compatible.
+    let ramp_20 = image_with(
+        256,
+        20,
+        1,
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        1,
+        strict_sampler(),
+    );
+    let cfg_genshin = genshin_face_config();
+    let mut textures = images.textures_for(AnimePreset::GenshinClassic, &cfg_genshin);
+    textures.ramp_lut = Some(&ramp_20);
+    assert_clean(
+        &validate_material(AnimePreset::GenshinClassic, &cfg_genshin, &textures),
+        "Genshin 256x20 ramp compatibility",
+    );
+
+    // 256x20 is only a Genshin compatibility form, not a ZZZ ramp.
+    let cfg_zzz = zzz_body_config();
+    let mut textures = images.textures_for(AnimePreset::ZzzHybridPbr, &cfg_zzz);
+    textures.ramp_lut = Some(&ramp_20);
+    let diagnostics = validate_material(AnimePreset::ZzzHybridPbr, &cfg_zzz, &textures);
+    assert_has(
+        &diagnostics,
+        AssetDiagnosticCode::DimensionMismatch,
+        Some(AnimeTextureSlot::RampLut),
+    );
+
+    // Arbitrary heights such as 256x11 still fail.
+    let ramp_11 = image_with(
+        256,
+        11,
+        1,
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        1,
+        strict_sampler(),
+    );
+    let mut textures = images.textures_for(AnimePreset::GenshinClassic, &cfg_genshin);
+    textures.ramp_lut = Some(&ramp_11);
+    let diagnostics = validate_material(AnimePreset::GenshinClassic, &cfg_genshin, &textures);
+    assert_has(
+        &diagnostics,
+        AssetDiagnosticCode::DimensionMismatch,
+        Some(AnimeTextureSlot::RampLut),
+    );
+
     // Correct preset/size pairs are clean.
     let cfg_genshin = genshin_face_config();
     assert_clean(

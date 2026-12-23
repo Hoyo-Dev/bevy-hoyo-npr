@@ -700,6 +700,64 @@ fn offscreen_genshin_outline_matches_five_zone_palette() {
 
 #[test]
 #[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn offscreen_genshin_outline_supports_per_material_palette_override() {
+    let captured_errors = ErrorLogCapture::default();
+    let subscriber = bevy::log::tracing_subscriber::registry().with(captured_errors.clone());
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+
+    let mut offscreen = new_outline_styled_offscreen(256, 256);
+    let custom_linear = [0.75, 0.2, 0.35];
+    let custom_palette = [custom_linear; 5];
+    let settings = AnimeOutlineSettings {
+        width: 4.0,
+        ..AnimeOutlineSettings::default()
+    };
+    {
+        let world = offscreen.app.world_mut();
+        let material = add_character_material(
+            world,
+            AnimePreset::GenshinClassic,
+            AnimeMaterialKind::Body,
+            [235, 235, 235, 255],
+            [255, 255, 255, 179], // zone 3
+        );
+        world
+            .resource_mut::<Assets<AnimeCharacterMaterial>>()
+            .get_mut(&material)
+            .expect("material just inserted")
+            .outline_palette = Some(custom_palette);
+        spawn_outlined_sphere(
+            world,
+            Vec3::ZERO,
+            0.6,
+            [1.0, 1.0, 1.0, 1.0],
+            material,
+            settings,
+        );
+    }
+    let image = save_and_check(&mut offscreen, "outline_styled_custom_palette.png");
+    let expected = linear_rgb_to_srgb_bytes(custom_linear);
+    let builtin_zone3 =
+        linear_rgb_to_srgb_bytes(genshin_outline_color([1.0, 1.0, 1.0, 179.0 / 255.0]));
+    let count = count_matching_pixels(&image, PixelRegion::full(256, 256), expected, 18);
+    let builtin_count =
+        count_matching_pixels(&image, PixelRegion::full(256, 256), builtin_zone3, 12);
+    println!(
+        "[outline_styled] custom palette expected={expected:?} matched={count} builtin_zone3={builtin_zone3:?} builtin_count={builtin_count}"
+    );
+    assert!(
+        count > 8,
+        "per-material outline palette override must draw pixels, got {count}"
+    );
+    assert_eq!(
+        builtin_count, 0,
+        "built-in zone-3 palette color must be replaced by the override"
+    );
+    assert_no_fatal_errors(&captured_errors);
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
 fn offscreen_zzz_outline_matches_dynamic_hsv_darkening() {
     let captured_errors = ErrorLogCapture::default();
     let subscriber = bevy::log::tracing_subscriber::registry().with(captured_errors.clone());

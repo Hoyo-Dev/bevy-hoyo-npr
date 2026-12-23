@@ -65,6 +65,8 @@ pub struct GltfMaterialRecord {
     pub hoyo_npr: Option<HoyoNprExtras>,
     /// Whether `extras.hoyo_npr` was present in the source JSON.
     pub has_hoyo_npr: bool,
+    /// glTF material `doubleSided` flag (`false` when omitted).
+    pub double_sided: bool,
 }
 
 /// Scanned glTF document (materials plus collected diagnostics).
@@ -311,11 +313,26 @@ pub fn parse_gltf_document(json: &str, asset: &str) -> Result<GltfDocument, Vec<
                         }
                         None => (None, false),
                     };
+                    let double_sided = match material_value.get("doubleSided") {
+                        None => false,
+                        Some(value) => match value.as_bool() {
+                            Some(flag) => flag,
+                            None => {
+                                diagnostics.push(invalid_config(
+                                    asset,
+                                    Some(&material_label),
+                                    format!("materials[{index}].doubleSided must be a boolean"),
+                                ));
+                                false
+                            }
+                        },
+                    };
                     materials.push(GltfMaterialRecord {
                         index,
                         name: name.unwrap_or(material_label),
                         hoyo_npr,
                         has_hoyo_npr,
+                        double_sided,
                     });
                 }
             }
@@ -467,6 +484,7 @@ fn build_manifest_material<F>(
     manifest: &GoldenManifest,
     manifest_asset: &str,
     entry: &GoldenMaterialEntry,
+    double_sided: bool,
     diagnostics: &mut Vec<AssetDiagnostic>,
     resolve: &mut F,
 ) -> AnimeCharacterMaterial
@@ -578,6 +596,7 @@ where
         ramp_lut,
         matcap_array,
     )
+    .with_double_sided(double_sided)
 }
 
 fn build_extras_only_material(
@@ -609,6 +628,7 @@ fn build_extras_only_material(
         Handle::default(),
         None,
     )
+    .with_double_sided(record.double_sided)
 }
 
 /// Convert glTF materials into [`AnimeCharacterMaterial`] values.
@@ -654,10 +674,16 @@ where
                     "glTF extras.hoyo_npr conflicts with manifest material; manifest takes priority"
                 );
             }
+            let double_sided = gltf
+                .materials
+                .iter()
+                .find(|record| record.name == entry.source_material)
+                .is_some_and(|record| record.double_sided);
             let material = build_manifest_material(
                 manifest,
                 manifest_asset,
                 entry,
+                double_sided,
                 &mut result.diagnostics,
                 &mut resolve,
             );
@@ -740,6 +766,17 @@ fn register_smooth_normal_attribute(app: &mut App) {
         default_skinned_mesh_bounds_policy: Default::default(),
         default_mesh_compression: MeshCompressionArgs::none(),
     };
+    // Bevy 0.20 API note: `GltfPlugin` owns its `GltfLoader` inside `finish()`
+    // and holds the plugin value only until then (`bevy_gltf-0.20.1/src/lib.rs`
+    // `GltfPlugin::finish` calls `app.register_asset_loader(GltfLoader { ... })`).
+    // `AssetServer` exposes no API to mutate or replace an already-registered
+    // loader, and `ErasedAssetLoader` has no downcast/Any hook, so a plugin
+    // added after `GltfPlugin` can only re-register a loader with the frozen
+    // `_SMOOTH_NORMAL` custom attributes. Bevy logs the duplicate-loader warning
+    // in `bevy_asset::server::loaders::AssetLoaders::push`; the new loader
+    // becomes the active glTF loader and `_SMOOTH_NORMAL` loading remains
+    // intact. Users who want zero warnings can configure
+    // `GltfPlugin::default().add_custom_vertex_attribute(...)` before adding it.
     app.world()
         .resource::<AssetServer>()
         .register_loader(loader);

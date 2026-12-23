@@ -493,6 +493,94 @@ fn parse_hoyo_npr_extras_validates_fields() {
 }
 
 #[test]
+fn gltf_double_sided_flags_propagate_to_converted_materials() {
+    let json = r#"{
+        "materials": [
+            {
+                "name": "body",
+                "doubleSided": true,
+                "extras": {
+                    "hoyo_npr": {
+                        "preset": "GenshinClassic",
+                        "config": { "material_kind": "Body" }
+                    }
+                }
+            },
+            {
+                "name": "face",
+                "extras": {
+                    "hoyo_npr": {
+                        "preset": "GenshinClassic",
+                        "config": { "material_kind": "Face" }
+                    }
+                }
+            }
+        ]
+    }"#;
+    let gltf = parse_gltf_document(json, "double_sided.gltf").unwrap();
+    assert!(gltf.diagnostics.is_empty());
+    assert!(gltf.materials[0].double_sided);
+    assert!(!gltf.materials[1].double_sided);
+    let result = convert_gltf_materials(&gltf, None, "manifest.json", |asset: &SlotAssetRef| {
+        deterministic_handle(&asset.id)
+    });
+    let body = result
+        .materials
+        .iter()
+        .find(|entry| entry.id == "body")
+        .unwrap();
+    let face = result
+        .materials
+        .iter()
+        .find(|entry| entry.id == "face")
+        .unwrap();
+    assert!(body.material.double_sided);
+    assert!(
+        body.material
+            .key()
+            .contains(bevy_hoyo_npr::AnimeMaterialKey::DOUBLE_SIDED)
+    );
+    assert!(!face.material.double_sided);
+    assert!(
+        !face
+            .material
+            .key()
+            .contains(bevy_hoyo_npr::AnimeMaterialKey::DOUBLE_SIDED)
+    );
+
+    // Non-boolean doubleSided is reported as InvalidConfig.
+    let invalid = json.replace("\"doubleSided\": true", "\"doubleSided\": 1");
+    let gltf = parse_gltf_document(&invalid, "invalid_double_sided.gltf").unwrap();
+    require_code(&gltf.diagnostics, AssetDiagnosticCode::InvalidConfig);
+}
+
+#[test]
+fn manifest_conversion_copies_gltf_double_sided_flag() {
+    let manifest = parse_golden_manifest();
+    let mutated = replace_once(
+        &golden_gltf_json("character.gltf"),
+        "\"name\": \"body\",\n      \"pbrMetallicRoughness\": {",
+        "\"name\": \"body\",\n      \"doubleSided\": true,\n      \"pbrMetallicRoughness\": {",
+    );
+    let gltf = parse_gltf_document(&mutated, "character.gltf").unwrap();
+    let result = convert_gltf_materials(
+        &gltf,
+        Some(&manifest),
+        "manifest.json",
+        |asset: &SlotAssetRef| deterministic_handle(&asset.id),
+    );
+    assert!(result.diagnostics.is_empty());
+    for converted in &result.materials {
+        let expected = converted.source_material == "body";
+        assert_eq!(
+            converted.material.double_sided, expected,
+            "double_sided mismatch for {}",
+            converted.id
+        );
+    }
+}
+
+#[test]
 fn extras_only_conversion_reports_missing_slots() {
     let json = r#"{
         "materials": [

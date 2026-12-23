@@ -104,29 +104,55 @@ pub struct AnimeOutlineSettingsKey {
     depth_max_bits: u32,
     z_bias_bits: u32,
     weight_channel: u32,
+    /// Optional per-material Genshin five-zone outline palette override, stored
+    /// as raw `f32` bit patterns so the key remains hashable/orderable.
+    palette_bits: Option<[[u32; 3]; 5]>,
 }
 
+/// WGSL `AnimeOutlineUniform` wire size: params (16) + options (16) +
+/// palette `array<vec4<f32>, 5>` (80) = 112 bytes.
+const OUTLINE_UNIFORM_BYTES: usize = 112;
+
 impl AnimeOutlineSettingsKey {
-    /// Resolve `Auto` from `preset` and pack the settings values bit-exactly.
-    fn from_settings(settings: &AnimeOutlineSettings, preset: AnimePreset) -> Self {
+    /// Resolve `Auto` from `preset` and include an optional per-material
+    /// palette override.
+    fn from_settings_and_palette(
+        settings: &AnimeOutlineSettings,
+        preset: AnimePreset,
+        palette: Option<[[f32; 3]; 5]>,
+    ) -> Self {
         let resolved = resolve_outline_weight_channel(preset, settings.vertex_color_weight);
+        let palette_bits = palette.map(|colors| {
+            colors.map(|color| [color[0].to_bits(), color[1].to_bits(), color[2].to_bits()])
+        });
         Self {
             width_bits: settings.width.to_bits(),
             depth_min_bits: settings.depth_min.to_bits(),
             depth_max_bits: settings.depth_max.to_bits(),
             z_bias_bits: settings.z_bias.to_bits(),
             weight_channel: outline_weight_channel_code(resolved),
+            palette_bits,
         }
     }
 
-    /// 32-byte uniform payload matching `AnimeOutlineUniform` in WESL.
-    fn uniform_bytes(self) -> [u8; 32] {
-        let mut bytes = [0u8; 32];
+    /// 112-byte uniform payload matching `AnimeOutlineUniform` in WESL.
+    fn uniform_bytes(self) -> [u8; OUTLINE_UNIFORM_BYTES] {
+        let mut bytes = [0u8; OUTLINE_UNIFORM_BYTES];
         bytes[0..4].copy_from_slice(&f32::from_bits(self.width_bits).to_le_bytes());
         bytes[4..8].copy_from_slice(&f32::from_bits(self.depth_min_bits).to_le_bytes());
         bytes[8..12].copy_from_slice(&f32::from_bits(self.depth_max_bits).to_le_bytes());
         bytes[12..16].copy_from_slice(&f32::from_bits(self.z_bias_bits).to_le_bytes());
         bytes[16..20].copy_from_slice(&self.weight_channel.to_le_bytes());
+        if let Some(palette) = self.palette_bits {
+            bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+            for (zone, color) in palette.iter().enumerate() {
+                let base = 32 + zone * 16;
+                for (channel, bits) in color.iter().enumerate() {
+                    let offset = base + channel * 4;
+                    bytes[offset..offset + 4].copy_from_slice(&bits.to_le_bytes());
+                }
+            }
+        }
         bytes
     }
 }
@@ -205,7 +231,7 @@ fn outline_settings_layout_descriptor() -> BindGroupLayoutDescriptor {
         "anime_outline_settings_layout",
         &[BindGroupLayoutEntry {
             binding: 0,
-            visibility: ShaderStages::VERTEX,
+            visibility: ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -556,13 +582,14 @@ fn extract_anime_outline_entities(
         if !anime_outline_entity_selected(visibility.get(), true, settings) {
             continue;
         }
-        let preset = material_assets
-            .and_then(|assets| assets.get(&character_material.0))
+        let material_asset = material_assets.and_then(|assets| assets.get(&character_material.0));
+        let preset = material_asset
             .map(|material| material.preset)
             .or_else(|| preset_override.map(|preset| preset.preset))
             .unwrap_or_default();
+        let palette = material_asset.and_then(|material| material.outline_palette);
         let settings = settings.cloned().unwrap_or_default();
-        let packed = AnimeOutlineSettingsKey::from_settings(&settings, preset);
+        let packed = AnimeOutlineSettingsKey::from_settings_and_palette(&settings, preset, palette);
         let preset_code = if matches!(preset, AnimePreset::ZzzHybridPbr) {
             1
         } else {
@@ -835,4 +862,52 @@ pub(crate) fn build_anime_outline_phase(app: &mut App) {
             .before(Core3dSystems::EarlyPostProcess),
     );
     render_app.add_systems(Core3d, anime_outline_pass.in_set(AnimeRenderSet::Outline));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outline_settings_palette_packs_into_uniform_payload() {
+        let settings = AnimeOutlineSettings {
+            width: 2.5,
+            ..AnimeOutlineSettings::default()
+        };
+        let default_key = AnimeOutlineSettingsKey::from_settings_and_palette(
+            &settings,
+            AnimePreset::GenshinClassic,
+            None,
+        );
+        let default_bytes = default_key.uniform_bytes();
+        assert_eq!(default_bytes.len(), OUTLINE_UNIFORM_BYTES);
+        assert_eq!(&default_bytes[20..24], &0u32.to_le_bytes());
+        assert!(default_bytes[32..].iter().all(|byte| *byte == 0));
+
+        let palette = [
+            [0.031, 0.026, 0.051],
+            [0.1, 0.2, 0.3],
+            [0.4, 0.5, 0.6],
+            [0.7, 0.8, 0.9],
+            [0.11, 0.12, 0.13],
+        ];
+        let key = AnimeOutlineSettingsKey::from_settings_and_palette(
+            &settings,
+            AnimePreset::GenshinClassic,
+            Some(palette),
+        );
+        assert_ne!(key, default_key);
+        let bytes = key.uniform_bytes();
+        assert_eq!(&bytes[20..24], &1u32.to_le_bytes());
+        for (zone, color) in palette.iter().enumerate() {
+            let base = 32 + zone * 16;
+            for (channel, expected) in color.iter().enumerate() {
+                let offset = base + channel * 4;
+                let actual = f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+            let alpha = f32::from_le_bytes(bytes[base + 12..base + 16].try_into().unwrap());
+            assert_eq!(alpha, 0.0);
+        }
+    }
 }

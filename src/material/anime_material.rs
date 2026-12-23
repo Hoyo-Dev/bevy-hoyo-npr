@@ -10,7 +10,7 @@ use bevy::{
         material_bind_groups::material_uses_bindless_resources,
         mesh::MeshVertexBufferLayoutRef,
         render_resource::{
-            AsBindGroup, BindlessSlabResourceLimit, RenderPipelineDescriptor, ShaderType,
+            AsBindGroup, BindlessSlabResourceLimit, Face, RenderPipelineDescriptor, ShaderType,
             SpecializedMeshPipelineError,
         },
         renderer::RenderDevice,
@@ -231,6 +231,13 @@ pub struct AnimeCharacterMaterial {
     pub matcap_array: Option<Handle<Image>>,
     pub preset: AnimePreset,
     pub config: AnimeMaterialConfig,
+    /// Render both triangle faces (`true` maps to `cull_mode = None`, `false`
+    /// keeps the default single-sided `Some(Face::Back)` culling). glTF
+    /// conversion copies the source material's `doubleSided` flag here.
+    pub double_sided: bool,
+    /// Optional per-material five-zone Genshin outline palette override. Use
+    /// [`AnimeCharacterMaterial::with_outline_palette`] to set it.
+    pub outline_palette: Option<[[f32; 3]; 5]>,
 }
 
 impl AnimeCharacterMaterial {
@@ -253,6 +260,7 @@ impl AnimeCharacterMaterial {
             matcap_array.is_some(),
             &config,
             global_render_features(),
+            false,
         );
         let uniform = AnimeMaterialUniform::from_config(&config, key.bits());
         Self {
@@ -266,7 +274,22 @@ impl AnimeCharacterMaterial {
             matcap_array,
             preset,
             config,
+            double_sided: false,
+            outline_palette: None,
         }
+    }
+
+    /// Set whether this material renders both faces.
+    pub fn with_double_sided(mut self, double_sided: bool) -> Self {
+        self.double_sided = double_sided;
+        self
+    }
+
+    /// Set an optional per-material Genshin five-zone outline palette
+    /// override. `None` keeps the built-in [`crate::GENSHIN_OUTLINE_PALETTE`].
+    pub fn with_outline_palette(mut self, palette: Option<[[f32; 3]; 5]>) -> Self {
+        self.outline_palette = palette;
+        self
     }
 
     /// Bind-group specialization key for this material.
@@ -342,6 +365,7 @@ impl From<&AnimeCharacterMaterial> for AnimeMaterialKey {
             material.matcap_array.is_some(),
             &material.config,
             global_render_features(),
+            material.double_sided,
         )
     }
 }
@@ -362,6 +386,20 @@ fn key_shader_defs(key: AnimeMaterialKey) -> Vec<ShaderDefVal> {
     key.shader_def_names()
         .map(|name| ShaderDefVal::Bool(name.into(), true))
         .collect()
+}
+
+/// Resolve the pipeline cull mode from the material specialization key.
+///
+/// Single-sided materials keep the default `Some(Face::Back)`; double-sided
+/// materials disable culling with `None`. The same `MaterialPipelineKey`
+/// (which includes the bind-group data key) is used for main, prepass and
+/// shadow pipelines.
+fn anime_cull_mode(key: AnimeMaterialKey) -> Option<Face> {
+    if key.contains(AnimeMaterialKey::DOUBLE_SIDED) {
+        None
+    } else {
+        Some(Face::Back)
+    }
 }
 
 fn push_missing_shader_defs(target: &mut Vec<ShaderDefVal>, defs: &[ShaderDefVal]) {
@@ -413,6 +451,7 @@ impl Material for AnimeCharacterMaterial {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             push_missing_shader_defs(&mut fragment.shader_defs, &shader_defs);
         }
+        descriptor.primitive.cull_mode = anime_cull_mode(key.bind_group_data);
         Ok(())
     }
 }
@@ -715,6 +754,28 @@ mod tests {
             expected,
             "{context}: {needle}"
         );
+    }
+
+    #[test]
+    fn double_sided_material_sets_cull_mode_and_key_bit() {
+        let single = sample_material(AnimePreset::GenshinClassic, AnimeMaterialConfig::default());
+        assert!(!single.double_sided);
+        assert_eq!(anime_cull_mode(single.key()), Some(Face::Back));
+        assert!(!single.key().contains(AnimeMaterialKey::DOUBLE_SIDED));
+        assert!(single.outline_palette.is_none());
+
+        let double = single.clone().with_double_sided(true);
+        assert!(double.double_sided);
+        assert_eq!(anime_cull_mode(double.key()), None);
+        assert!(double.key().contains(AnimeMaterialKey::DOUBLE_SIDED));
+        assert_eq!(
+            double.uniform.flags, single.uniform.flags,
+            "DOUBLE_SIDED lives above the low-byte uniform flags"
+        );
+        let palette = [[0.1, 0.2, 0.3]; 5];
+        let with_palette = double.clone().with_outline_palette(Some(palette));
+        assert_eq!(with_palette.outline_palette, Some(palette));
+        assert_eq!(with_palette.key(), double.key());
     }
 
     #[test]

@@ -133,6 +133,13 @@ fn outline_sample_packed_map_a(slot: u32, uv: vec2<f32>) -> vec4<f32> {
 struct AnimeOutlineUniform {
     params: vec4<f32>,
     options: vec4<u32>,
+    // Optional per-material Genshin five-zone palette override. Only read when
+    // `options.y == 1`; otherwise the built-in palette below is used.
+    palette0: vec4<f32>,
+    palette1: vec4<f32>,
+    palette2: vec4<f32>,
+    palette3: vec4<f32>,
+    palette4: vec4<f32>,
 }
 
 @group(4) @binding(0) var<uniform> outline: AnimeOutlineUniform;
@@ -327,6 +334,24 @@ fn genshin_outline_color(lightmap_a: f32) -> vec3<f32> {
     return vec3<f32>(0.04, 0.06, 0.16);
 }
 
+// Optional per-material palette override (`options.y == 1`).
+fn genshin_outline_color_override(lightmap_a: f32) -> vec3<f32> {
+    let zone = i32(genshin_zone(lightmap_a));
+    if zone == 0 {
+        return outline.palette0.rgb;
+    }
+    if zone == 1 {
+        return outline.palette1.rgb;
+    }
+    if zone == 2 {
+        return outline.palette2.rgb;
+    }
+    if zone == 3 {
+        return outline.palette3.rgb;
+    }
+    return outline.palette4.rgb;
+}
+
 // ZZZ dynamic HSV darkening. Mirrors `zzz_outline_color` in
 // `src/material/shading_ref.rs`.
 fn zzz_outline_color(base_color: vec3<f32>, metallic: f32, n_dot_l: f32) -> vec3<f32> {
@@ -454,6 +479,9 @@ fn fragment(in: OutlineOutput) -> @location(0) vec4<f32> {
     }
 
     @if(PRESET_GENSHIN) {
+        if (outline.options.y == 1u) {
+            return vec4<f32>(genshin_outline_color_override(packed_map_a.a), 1.0);
+        }
         return vec4<f32>(genshin_outline_color(packed_map_a.a), 1.0);
     }
     @if(PRESET_ZZZ) {

@@ -97,11 +97,12 @@ pub struct AnimeMaterialKey(u32);
 | 5 | `FACE_SDF_ENABLED` | `1 << 5` | `FACE_SDF_ENABLED` | 面部材质启用 `FaceSDF` 分支 |
 | 6 | `DEPTH_EDGE_LIGHT_ENABLED` | `1 << 6` | `DEPTH_EDGE_LIGHT_ENABLED` | 主着色启用屏幕空间深度边缘光 |
 | 7 | `HAIR_SHADOW_ENABLED` | `1 << 7` | `HAIR_SHADOW_ENABLED` | 主着色启用屏幕空间刘海阴影采样 |
-| 8..31 | 保留 | — | — | 不得占用；预留后续集成 Issue 通过新 ADR 分配 |
+| 8 | `DOUBLE_SIDED` | `1 << 8` | —（仅管线特化） | 双面渲染：`cull_mode = None`；单面保持 `Some(Face::Back)`。不进入 WESL shader-def 表 |
+| 9..31 | 保留 | — | — | 不得占用；预留后续集成 Issue 通过新 ADR 分配 |
 
 - `AnimeMaterialKey::from_preset(preset)` 只设置对应预设位；`From<&AnimeCharacterMaterial>` 由 `preset`、各槽是否有效、`config.material_kind` 与全局启用的渲染特性合成；`key.with_prepass()` 设置 `PREPASS_PIPELINE`。
 - 不变量：预设位 0、1 **互斥且必须恰有一个**；`PREPASS_PIPELINE` 不改变预设位；`bits()` 返回原始 `u32`；同一材质配置必须产生相等的 key（MAT-01 单测覆盖相等性与 swizzle/config 序列化）。
-- 管线特化（`Material::specialize`）把 key 中置位的特性映射为同名 WESL shader-def；不得出现未列出的自定义 shader-def 名称。Bevy 内置蒙皮/Morph shader-def 由 `MeshPipeline` 提供，不进入 `AnimeMaterialKey`。
+- 管线特化（`Material::specialize`）把 key 中置位的特性映射为同名 WESL shader-def；不得出现未列出的自定义 shader-def 名称。Bevy 内置蒙皮/Morph shader-def 由 `MeshPipeline` 提供，不进入 `AnimeMaterialKey`。`DOUBLE_SIDED` 是第 8 位的纯管线特化位：`AnimeCharacterMaterial::double_sided == true` 时设置该位并把 `cull_mode` 设为 `None`，片元/预备阶段用 `@builtin(front_facing)` 翻转背面世界法线。
 
 ### 3.3 `AnimeCharacterMaterial` 与 6 槽绑定布局（`src/material/anime_material.rs`）
 

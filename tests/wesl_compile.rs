@@ -1113,7 +1113,14 @@ fn invalid_material_keys_are_rejected_and_material_key_composition_is_stable() {
         AnimeMaterialKey::from_bits(genshin | zzz | AnimeMaterialKey::PREPASS_PIPELINE.bits())
             .is_none()
     );
-    assert!(AnimeMaterialKey::from_bits(1 << 8).is_none());
+    // Bit 8 is the pipeline-only DOUBLE_SIDED specialization bit; bits >= 9
+    // remain reserved and rejected.
+    assert!(
+        AnimeMaterialKey::from_bits(genshin | (1 << 8))
+            .expect("DOUBLE_SIDED key bit is valid")
+            .contains(AnimeMaterialKey::DOUBLE_SIDED)
+    );
+    assert!(AnimeMaterialKey::from_bits(genshin | (1 << 9)).is_none());
 
     let prepass = AnimeMaterialKey::GENSHIN_CLASSIC.with_prepass();
     assert_eq!(prepass.bits(), genshin | (1 << 4));

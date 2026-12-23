@@ -71,6 +71,7 @@
 ### 3.2 Genshin 10 行昼夜 Ramp（绑定到 `ramp_lut`）
 
 - 尺寸与格式：**`256×10` RGBA8**（RGB 为 Ramp 颜色，A=255/1.0），Linear、无 Mipmap、ClampToEdge、无压缩。
+- 兼容原版 `256×20`：原版 Genshin 的 `Body/Hair_Shadow_Ramp` 为 `256×20`，每一逻辑行由上下两行相同像素组成（10 逻辑行 = 5 zone 白天 + 5 zone 夜晚）。采样仍使用 `v_center(row) = (row + 0.5) / 10.0`，该 V 落在 `256×20` 中重复两行的交界处，Linear 过滤取两行相同颜色的平均，因此渲染结果与 `256×10` 完全一致；`diagnostics` 对 Genshin `256×10` 与 `256×20` 均视为合法，其他高度仍报 `DimensionMismatch`。
 - 行布局（图像 `y = 0` 为第一行，自上而下）：`row = zone + (night ? 5 : 0)`，即 **行 0..4 = 白天暖影（zone 0..4），行 5..9 = 夜晚冷影（zone 0..4）**。
 - 列布局：`u ∈ [0, 1]` 从左到右为阴影 → 受光方向渐变；行中心 `v_center(row) = (row + 0.5) / 10.0`。
 - 采样规则（唯一）：
@@ -179,7 +180,7 @@ else: // B >= 0.2
 | `packed_map_a`（ILM / Mix1） | **Linear 必须** | 允许（仅无损生成；Linear 过滤） | 允许 `Repeat` 或 `ClampToEdge` | **必须无压缩**（禁止 BC/ETC/ASTC 等任何有损块压缩） | RGBA8（或等价位宽无损）；逐通道精确 |
 | `packed_map_b` + `FaceSdf` | **Linear 必须** | **禁止**（`mip_level_count == 1`、不生成 Mipmap、`mipmap_filter` 不参与过滤） | **必须 `ClampToEdge`**（U/V） | **必须无压缩** | **16 位单通道灰度**（PNG color type 0/bit depth 16，加载 `expand_grayscale: false` 得 `R16Unorm`；或等价 16 位/浮点单通道无压缩） |
 | `packed_map_b` + `MetalMap` / `HairSpec` / `Mix0` | **Linear 必须** | 允许（仅无损生成；Linear 过滤） | 允许 `Repeat` 或 `ClampToEdge` | **必须无压缩** | RGBA8；`Mix0.B` 阈值附近必须逐像素精确 |
-| `ramp_lut`（10 行昼夜 / 5×5 图集） | **Linear 必须** | **禁止** | **必须 `ClampToEdge`**（U/V；W 同） | **必须无压缩** | 尺寸精确：Genshin `256×10`，ZZZ `256×25`；RGBA8/RGB8（A=1.0 或 3 通道）；无有损压缩 |
+| `ramp_lut`（10 行昼夜 / 5×5 图集） | **Linear 必须** | **禁止** | **必须 `ClampToEdge`**（U/V；W 同） | **必须无压缩** | 尺寸精确：Genshin `256×10`（兼容原版 `256×20` 双行复制格式），ZZZ `256×25`；RGBA8/RGB8（A=1.0 或 3 通道）；无有损压缩 |
 | `matcap_array` | **Linear 必须** | **禁止**（数组纹理整体无 Mipmap） | **必须 `ClampToEdge`** | **必须无压缩** | RGBA8 层，各层宽高一致；层数 `1..=8` |
 
 通用判定规则：
@@ -189,7 +190,7 @@ else: // B >= 0.2
 - **寻址判定**：对强制 Clamp 的槽位，采样器 `address_mode_u/v/w` 任一不是 `ClampToEdge` 即 `AddressModeNotClamp`。
 - **压缩判定**：金标准/测试可通过纹理格式或 `.meta` 声明判断；禁止压缩槽位出现任何块压缩格式即 `CompressionForbidden`；`base_color` 出现 BC1/ETC2 RGB 同样 `CompressionForbidden`（避免 alpha 与三通道串扰）。
 - **通道/位深判定**：`FaceSDF` 必须单通道 16 位（`BitDepthMismatch` 用于位深不是 16，`ChannelCountMismatch` 用于通道数不为 1）；其他槽位通道数不足/异常用 `ChannelCountMismatch`。
-- **尺寸判定**：Ramp 尺寸必须精确匹配预设（`DimensionMismatch`）；MatCap 各层尺寸必须一致（`DimensionMismatch`）；Golden 贴图尺寸必须匹配第 8 节清单（`DimensionMismatch`）。
+- **尺寸判定**：Ramp 尺寸必须匹配预设（Genshin 允许 `256×10` 或 `256×20`，ZZZ 仅 `256×25`，否则 `DimensionMismatch`）；MatCap 各层尺寸必须一致（`DimensionMismatch`）；Golden 贴图尺寸必须匹配第 8 节清单（`DimensionMismatch`）。
 - **采样过滤**：所有槽位使用 Linear mag/min 过滤（对禁止 Mipmap 的槽位 min/mag 仍为 Linear，仅 `mipmap_filter` 为 Nearest/lod clamp 0）；生产资产不得使用 Nearest 破坏 Ramp/SDF 平滑性（`MAT-07` 如检测到禁用过滤可报 `InvalidConfig` 或按测试需要明确归入诊断；Golden 全部 Linear/Nearest-mip）。
 
 ### 4.1 诊断码与结构（`AssetDiagnosticCode` / `AssetDiagnostic` / `AnimeAssetDiagnosticEvent`）
