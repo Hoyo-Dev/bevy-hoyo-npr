@@ -224,11 +224,11 @@ fn skein_extras_type_paths_are_instantiable_without_omission() {
             .unwrap_or_else(|error| panic!("cannot read {fixture}: {error}"));
         for line in text.lines() {
             let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("\"bevy_hoyo_npr::") {
-                if let Some(type_path) = rest.split('"').next() {
-                    let full = format!("bevy_hoyo_npr::{type_path}");
-                    seen.insert(full);
-                }
+            if let Some(rest) = trimmed.strip_prefix("\"bevy_hoyo_npr::")
+                && let Some(type_path) = rest.split('"').next()
+            {
+                let full = format!("bevy_hoyo_npr::{type_path}");
+                seen.insert(full);
             }
         }
     }

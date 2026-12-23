@@ -344,13 +344,11 @@ fn lookdev_ui_system(world: &mut World) {
                 });
         });
 
-    if let Some(mut resource) = world.get_resource_mut::<AnimeLookDevState>() {
-        if changed {
-            if request_reload {
-                state.request_shader_reload();
-            }
-            *resource = state;
+    if changed && let Some(mut resource) = world.get_resource_mut::<AnimeLookDevState>() {
+        if request_reload {
+            state.request_shader_reload();
         }
+        *resource = state;
     }
 }
 
