@@ -7,17 +7,24 @@ use bevy::{
     pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin},
     prelude::*,
     render::{
+        material_bind_groups::material_uses_bindless_resources,
         mesh::MeshVertexBufferLayoutRef,
         render_resource::{
-            AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+            AsBindGroup, BindlessSlabResourceLimit, RenderPipelineDescriptor, ShaderType,
+            SpecializedMeshPipelineError,
         },
+        renderer::RenderDevice,
+        settings::WgpuFeatures,
     },
     shader::{ShaderDefVal, ShaderRef},
 };
 
 use crate::{AnimeDayNight, AnimeFaceUniform, AnimeMaterialConfig, AnimePreset};
 
-use super::key::{AnimeMaterialKey, SHADER_DEF_TABLE, global_render_features};
+use super::key::{
+    ANIME_BINDLESS_SHADER_DEF, AnimeMaterialKey, BINDLESS_SAMPLER_ELEMENT_FACTOR,
+    BINDLESS_TEXTURE_SLOTS, BindlessCapabilities, SHADER_DEF_TABLE, global_render_features,
+};
 
 /// Number of texture bindings declared by [`AnimeCharacterMaterial`].
 pub const TEXTURE_SLOT_COUNT: usize = 6;
@@ -184,14 +191,21 @@ impl Default for AnimeMaterialUniform {
 /// This does not extend `StandardMaterial`; the layout is frozen by
 /// `docs/architecture.md` §3.3 with six texture bindings (1, 3, 5, 7, 9, 11)
 /// and six sampler bindings (2, 4, 6, 8, 10, 12).
+///
+/// Bevy 0.20 bindless adaptation (PERF-01): the two uniforms are declared at
+/// struct level so `#[bindless]` can promote them to buffer binding arrays at
+/// bindings 10 (`AnimeMaterialUniform`) and 11 (`AnimeFaceUniform`), while the
+/// non-bindless layout keeps the frozen `@binding(0)` and `@binding(13)`.
+/// The bindless index table at binding 0 covers the 14 frozen entries (0..14).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(AnimeMaterialKey)]
+#[uniform(0, AnimeMaterialUniform, binding_array(10))]
+#[uniform(13, AnimeFaceUniform, binding_array(11))]
+#[bindless(index_table(range(0..14)))]
 pub struct AnimeCharacterMaterial {
-    #[uniform(0, AnimeMaterialUniform)]
     pub uniform: AnimeMaterialUniform,
     /// Independent facial lighting uniform at binding 13 (MAT-06). It does
     /// not consume any of the six texture or sampler slots (1..=12).
-    #[uniform(13, AnimeFaceUniform)]
     pub face_uniform: AnimeFaceUniform,
     #[texture(1)]
     #[sampler(2)]
@@ -254,6 +268,64 @@ impl AnimeCharacterMaterial {
     /// Bind-group specialization key for this material.
     pub fn key(&self) -> AnimeMaterialKey {
         AnimeMaterialKey::from(self)
+    }
+}
+
+impl From<&AnimeCharacterMaterial> for AnimeMaterialUniform {
+    fn from(material: &AnimeCharacterMaterial) -> Self {
+        material.uniform.clone()
+    }
+}
+
+impl From<&AnimeCharacterMaterial> for AnimeFaceUniform {
+    fn from(material: &AnimeCharacterMaterial) -> Self {
+        material.face_uniform
+    }
+}
+
+/// Number of texture bindings participating in bindless arrays.
+pub const fn bindless_texture_slot_count() -> u32 {
+    BINDLESS_TEXTURE_SLOTS
+}
+
+/// Number of sampler/binding-array elements counted by Bevy's derive for this
+/// material (`6` texture bindings + `6` sampler bindings = `12`).
+pub const fn bindless_sampler_element_factor() -> u32 {
+    BINDLESS_SAMPLER_ELEMENT_FACTOR
+}
+
+/// WESL shader-def emitted by Bevy when bindless resources are enabled.
+pub const fn bindless_shader_def() -> &'static str {
+    ANIME_BINDLESS_SHADER_DEF
+}
+
+/// Bevy bindless slab resource-limit setting declared by this material.
+pub fn anime_material_bindless_slot_count() -> Option<BindlessSlabResourceLimit> {
+    <AnimeCharacterMaterial as AsBindGroup>::bindless_slot_count()
+}
+
+/// Whether the current device exposes the features required by the derived
+/// bindless support check for [`AnimeCharacterMaterial`].
+pub fn anime_material_bindless_supported(render_device: &RenderDevice) -> bool {
+    <AnimeCharacterMaterial as AsBindGroup>::bindless_supported(render_device)
+}
+
+/// Whether Bevy actually selects the bindless path for
+/// [`AnimeCharacterMaterial`] on this device.
+pub fn anime_material_uses_bindless(render_device: &RenderDevice) -> bool {
+    material_uses_bindless_resources::<AnimeCharacterMaterial>(render_device)
+}
+
+/// Snapshot the wgpu device capabilities that participate in bindless support.
+pub fn bindless_capabilities_from_device(render_device: &RenderDevice) -> BindlessCapabilities {
+    let features = render_device.features();
+    let limits = render_device.limits();
+    BindlessCapabilities {
+        texture_binding_array: features.contains(WgpuFeatures::TEXTURE_BINDING_ARRAY),
+        buffer_binding_array: features.contains(WgpuFeatures::BUFFER_BINDING_ARRAY),
+        max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
+        max_binding_array_sampler_elements_per_shader_stage: limits
+            .max_binding_array_sampler_elements_per_shader_stage,
     }
 }
 

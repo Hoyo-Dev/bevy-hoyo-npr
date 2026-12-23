@@ -35,6 +35,16 @@ import super::common::sdf::{
 };
 // View uniforms and the scene directional light list (group 0, Bevy built-in).
 import bevy_pbr::render::mesh_view_bindings::{view, lights};
+// Bindless path (PERF-01): per-mesh instance metadata carries the material slab
+// slot, and Bevy's global bindless arrays hold textures/samplers.
+@if(BINDLESS)
+import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS)
+import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+    bindless_textures_2d_array,
+};
 // Scene directional shadow sampling (FACE-03). The view bind group always
 // exposes the directional shadow map + comparison sampler, so the face branch
 // can receive external StandardMaterial shadows independently of the
@@ -122,6 +132,33 @@ struct AnimeFaceUniform {
 // uniform 0, six texture2d slots at 1/3/5/7/9/11 (matcap_array at 11 is a
 // texture_2d_array) and six sampler slots at 2/4/6/8/10/12. Binding 13 is the
 // independent AnimeFaceUniform (MAT-06), unrelated to the texture budget.
+//
+// Bindless mode (PERF-01): Bevy replaces the per-material bindings with a
+// bindless index table at binding 0 plus global bindless arrays (textures and
+// samplers) and buffer binding arrays for the two uniforms at bindings 10/11.
+// The index table keeps the same 0..14 field numbering as the frozen layout.
+@if(BINDLESS) {
+struct AnimeMaterialIndices {
+    material: u32,
+    base_color_texture: u32,
+    base_color_sampler: u32,
+    normal_texture: u32,
+    normal_sampler: u32,
+    packed_map_a_texture: u32,
+    packed_map_a_sampler: u32,
+    packed_map_b_texture: u32,
+    packed_map_b_sampler: u32,
+    ramp_lut_texture: u32,
+    ramp_lut_sampler: u32,
+    matcap_array_texture: u32,
+    matcap_array_sampler: u32,
+    face_uniform: u32,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<storage> anime_material_indices: array<AnimeMaterialIndices>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage> anime_material_array: array<AnimeMaterialUniform>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage> anime_face_uniform_array: array<AnimeFaceUniform>;
+}
+@if(!BINDLESS) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> material: AnimeMaterialUniform;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var base_color_sampler: sampler;
@@ -136,6 +173,109 @@ struct AnimeFaceUniform {
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var matcap_array_texture: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var matcap_array_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(13) var<uniform> face_uniform: AnimeFaceUniform;
+}
+
+@if(BINDLESS)
+fn anime_material_slot(instance_index: u32) -> u32 {
+    return mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+}
+
+fn anime_material_uniform(slot: u32) -> AnimeMaterialUniform {
+    @if(BINDLESS) {
+        return anime_material_array[anime_material_indices[slot].material];
+    }
+    @if(!BINDLESS) {
+        return material;
+    }
+}
+
+fn anime_face_uniform_data(slot: u32) -> AnimeFaceUniform {
+    @if(BINDLESS) {
+        return anime_face_uniform_array[anime_material_indices[slot].face_uniform];
+    }
+    @if(!BINDLESS) {
+        return face_uniform;
+    }
+}
+
+fn anime_sample_base_color(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d[anime_material_indices[slot].base_color_texture],
+            bindless_samplers_filtering[anime_material_indices[slot].base_color_sampler],
+            uv,
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(base_color_texture, base_color_sampler, uv);
+    }
+}
+
+fn anime_sample_normal(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d[anime_material_indices[slot].normal_texture],
+            bindless_samplers_filtering[anime_material_indices[slot].normal_sampler],
+            uv,
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(normal_texture, normal_sampler, uv);
+    }
+}
+
+fn anime_sample_packed_map_a(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d[anime_material_indices[slot].packed_map_a_texture],
+            bindless_samplers_filtering[anime_material_indices[slot].packed_map_a_sampler],
+            uv,
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(packed_map_a_texture, packed_map_a_sampler, uv);
+    }
+}
+
+fn anime_sample_packed_map_b(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d[anime_material_indices[slot].packed_map_b_texture],
+            bindless_samplers_filtering[anime_material_indices[slot].packed_map_b_sampler],
+            uv,
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(packed_map_b_texture, packed_map_b_sampler, uv);
+    }
+}
+
+fn anime_sample_ramp_lut(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d[anime_material_indices[slot].ramp_lut_texture],
+            bindless_samplers_filtering[anime_material_indices[slot].ramp_lut_sampler],
+            uv,
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(ramp_lut_texture, ramp_lut_sampler, uv);
+    }
+}
+
+fn anime_sample_matcap(slot: u32, uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    @if(BINDLESS) {
+        return textureSample(
+            bindless_textures_2d_array[anime_material_indices[slot].matcap_array_texture],
+            bindless_samplers_filtering[anime_material_indices[slot].matcap_array_sampler],
+            uv,
+            i32(layer),
+        );
+    }
+    @if(!BINDLESS) {
+        return textureSample(matcap_array_texture, matcap_array_sampler, uv, i32(layer));
+    }
+}
 
 // Channel selector encoding matches `ChannelSwizzle::to_uniform`:
 // 0=R, 1=G, 2=B, 3=A, 4=One, 5=Zero. The single-channel selector comes from
@@ -304,21 +444,23 @@ fn genshin_fallback_tangent(normal: vec3<f32>) -> vec3<f32> {
 // Projects L onto XZ, rotates it by `light_xz_rotation`, flips U for
 // `dot(R, L) > 0`, samples the threshold from `packed_map_b` and returns the
 // soft shadow weight in [0, 1]. The threshold itself is never biased.
-fn anime_face_sdf_shadow(uv: vec2<f32>, light_dir: vec3<f32>) -> f32 {
+fn anime_face_sdf_shadow(uv: vec2<f32>, light_dir: vec3<f32>, slot: u32) -> f32 {
+    let face_data = anime_face_uniform_data(slot);
+    let mat = anime_material_uniform(slot);
     let face_forward_xz = face_sdf_project_xz(
-        face_uniform.face_forward.xyz,
+        face_data.face_forward.xyz,
         vec2<f32>(0.0, 1.0),
     );
     let face_right_xz = face_sdf_project_xz(
-        face_uniform.face_right.xyz,
+        face_data.face_right.xyz,
         vec2<f32>(1.0, 0.0),
     );
-    let light_xz = face_sdf_light_xz(light_dir, face_uniform.light_xz_rotation);
+    let light_xz = face_sdf_light_xz(light_dir, face_data.light_xz_rotation);
     let s = face_sdf_light_factor(face_forward_xz, light_xz);
     let sdf_uv = face_sdf_sample_coords(uv, face_right_xz, light_xz);
     let sdf_texel = apply_swizzle(
-        textureSample(packed_map_b_texture, packed_map_b_sampler, sdf_uv),
-        material.swizzle_packed_map_b,
+        anime_sample_packed_map_b(slot, sdf_uv),
+        mat.swizzle_packed_map_b,
     );
     return face_sdf_shadow(s, sdf_texel.r, FACE_SDF_SOFTNESS);
 }
@@ -326,10 +468,14 @@ fn anime_face_sdf_shadow(uv: vec2<f32>, light_dir: vec3<f32>) -> f32 {
 @if(PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    var slot = 0u;
+    @if(BINDLESS) {
+        slot = anime_material_slot(in.instance_index);
+    }
     // Alpha discard guard shared with the main pass so masked materials keep
     // their prepass depth/normal consistent (MAY_DISCARD shader-def).
     @if(MAY_DISCARD && VERTEX_UVS_A) {
-        let prepass_alpha = textureSample(base_color_texture, base_color_sampler, in.uv).a;
+        let prepass_alpha = anime_sample_base_color(slot, in.uv).a;
         if (prepass_alpha < MAY_DISCARD_ALPHA_THRESHOLD) {
             discard;
         }
@@ -345,8 +491,13 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    var slot = 0u;
+    @if(BINDLESS) {
+        slot = anime_material_slot(in.instance_index);
+    }
+    let mat = anime_material_uniform(slot);
     @if(MAY_DISCARD && VERTEX_UVS_A) {
-        let discard_alpha = textureSample(base_color_texture, base_color_sampler, in.uv).a;
+        let discard_alpha = anime_sample_base_color(slot, in.uv).a;
         if (discard_alpha < MAY_DISCARD_ALPHA_THRESHOLD) {
             discard;
         }
@@ -356,7 +507,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var face_shadow = 0.0;
     @if(HAIR_SHADOW_ENABLED && DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE && !PREPASS_PIPELINE) {
         @if(FACE_SDF_ENABLED) {
-            if (material.material_kind == 1u) {
+            if (mat.material_kind == 1u) {
                 hair_shadow = anime_hair_shadow_mask(in.position, view.viewport.zw);
             }
         }
@@ -373,12 +524,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             world_tangent = in.world_tangent.xyz;
         }
 
-        let base_color = textureSample(base_color_texture, base_color_sampler, uv).rgb;
+        let base_color = anime_sample_base_color(slot, uv).rgb;
 
         // Mix1 (packed_map_a): R ShadingID, G Metallic, B SpecularMask.
         let mix1 = apply_swizzle(
-            textureSample(packed_map_a_texture, packed_map_a_sampler, uv),
-            material.swizzle_packed_map_a,
+            anime_sample_packed_map_a(slot, uv),
+            mat.swizzle_packed_map_a,
         );
 
         // Mix0 (packed_map_b): R AO, G Roughness, B MatCap/Emissive mask,
@@ -387,8 +538,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         var mix0 = vec4<f32>(1.0, 1.0, 0.0, 0.0);
         @if(!FACE_SDF_ENABLED) {
             mix0 = apply_swizzle(
-                textureSample(packed_map_b_texture, packed_map_b_sampler, uv),
-                material.swizzle_packed_map_b,
+                anime_sample_packed_map_b(slot, uv),
+                mat.swizzle_packed_map_b,
             );
         }
 
@@ -398,7 +549,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let half_dir = safe_normalize(light_dir + to_view);
 
         @if(FACE_SDF_ENABLED) {
-            face_shadow = anime_face_sdf_shadow(uv, light_dir);
+            face_shadow = anime_face_sdf_shadow(uv, light_dir, slot);
         }
 
         let n_dot_l = dot(normal, light_dir);
@@ -413,9 +564,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let shading_id = zzz_shading_id(mix1.r);
         let level = clamp(floor(lit_half * 5.0), 0.0, 4.0);
         let ramp_u = zzz_ramp_u(lit_half);
-        let ramp_color = textureSample(
-            ramp_lut_texture,
-            ramp_lut_sampler,
+        let ramp_color = anime_sample_ramp_lut(
+            slot,
             vec2<f32>(ramp_u, zzz_ramp_row_v(shading_id, level)),
         ).rgb;
 
@@ -429,7 +579,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
         // Metallic-aware F0 = lerp(0.04, BaseColor, Metallic).
         let f0 = mix(vec3<f32>(0.04), base_color, metallic);
-        let spec_base = material.specular_color.rgb * material.specular_color.a;
+        let spec_base = mat.specular_color.rgb * mat.specular_color.a;
 
         let diffuse = base_color * ramp_color * ao;
         var specular = zzz_stylized_ggx(
@@ -442,7 +592,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         ) * spec_base;
 
         // Analytic hair highlight for Hair parts.
-        if (material.material_kind == 2u) {
+        if (mat.material_kind == 2u) {
             var tangent = world_tangent;
             if (dot(tangent, tangent) < 1e-6) {
                 tangent = genshin_fallback_tangent(normal);
@@ -468,15 +618,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 (view.view_from_world * vec4<f32>(normal, 0.0)).xyz
             );
             let matcap_uv = view_normal.xy * 0.5 + vec2<f32>(0.5);
-            let layers = u32(clamp(material.matcap_tint.a, 1.0, 8.0));
+            let layers = u32(clamp(mat.matcap_tint.a, 1.0, 8.0));
             let layer = matcap_layer_index(mix0.a, layers);
-            let matcap_sample = textureSample(
-                matcap_array_texture,
-                matcap_array_sampler,
-                matcap_uv,
-                layer,
-            ).rgb;
-            let matcap_color = matcap_sample * material.matcap_tint.rgb;
+            let matcap_sample = anime_sample_matcap(slot, matcap_uv, layer).rgb;
+            let matcap_color = matcap_sample * mat.matcap_tint.rgb;
             shaded = shaded * mix(vec3<f32>(1.0), matcap_color, matcap_mask);
         }
 
@@ -485,7 +630,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = shaded + emissive;
 
         @if(HAS_NORMAL_MAP) {
-            let normal_sample = textureSample(normal_texture, normal_sampler, uv);
+            let normal_sample = anime_sample_normal(slot, uv);
             color = color * (1.0 + 0.0 * normal_sample.b);
         }
     }
@@ -505,16 +650,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             world_tangent = in.world_tangent.xyz;
         }
 
-        let base_color = textureSample(base_color_texture, base_color_sampler, uv).rgb;
+        let base_color = anime_sample_base_color(slot, uv).rgb;
         // ILM (LightMap): R highlight/metal multiplier, G shadow AO/weight,
         // B hard-edge specular threshold, A material zone id.
         let ilm = apply_swizzle(
-            textureSample(packed_map_a_texture, packed_map_a_sampler, uv),
-            material.swizzle_packed_map_a,
+            anime_sample_packed_map_a(slot, uv),
+            mat.swizzle_packed_map_a,
         );
         let packed_map_b = apply_swizzle(
-            textureSample(packed_map_b_texture, packed_map_b_sampler, uv),
-            material.swizzle_packed_map_b,
+            anime_sample_packed_map_b(slot, uv),
+            mat.swizzle_packed_map_b,
         );
 
         let normal = safe_normalize(in.world_normal);
@@ -523,7 +668,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let half_dir = safe_normalize(light_dir + to_view);
 
         @if(FACE_SDF_ENABLED) {
-            face_shadow = anime_face_sdf_shadow(uv, light_dir);
+            face_shadow = anime_face_sdf_shadow(uv, light_dir, slot);
         }
 
         // Half-Lambert * vertex color R * ILM.G drives the Ramp U coordinate;
@@ -531,29 +676,27 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let shadow_weight = half_lambert(dot(normal, light_dir)) *
             saturate(vertex_color.r) * saturate(ilm.g) * (1.0 - face_shadow) *
             (1.0 - hair_shadow * 0.35);
-        let ramp_u = genshin_ramp_u(shadow_weight, material.ramp_shadow_range);
+        let ramp_u = genshin_ramp_u(shadow_weight, mat.ramp_shadow_range);
         let zone = genshin_zone(ilm.a);
         // Day and night rows are sampled independently to avoid row bleeding.
-        let ramp_day = textureSample(
-            ramp_lut_texture,
-            ramp_lut_sampler,
+        let ramp_day = anime_sample_ramp_lut(
+            slot,
             vec2<f32>(ramp_u, genshin_ramp_row_v(zone, false)),
         ).rgb;
-        let ramp_night = textureSample(
-            ramp_lut_texture,
-            ramp_lut_sampler,
+        let ramp_night = anime_sample_ramp_lut(
+            slot,
             vec2<f32>(ramp_u, genshin_ramp_row_v(zone, true)),
         ).rgb;
-        let day_night_weight = clamp(material.reserved.x, 0.0, 1.0);
+        let day_night_weight = clamp(mat.reserved.x, 0.0, 1.0);
         let ramp_color = blend_day_night(ramp_day, ramp_night, day_night_weight);
 
-        let kind = material.material_kind;
-        let role = material.packed_map_b_role;
+        let kind = mat.material_kind;
+        let role = mat.packed_map_b_role;
         let is_metal = kind == 3u || role == 2u;
         let is_hair = kind == 2u || role == 3u;
 
         var diffuse = base_color * ramp_color;
-        let spec_base = material.specular_color.rgb * material.specular_color.a;
+        let spec_base = mat.specular_color.rgb * mat.specular_color.a;
         let hard_spec = genshin_hard_specular(
             dot(normal, half_dir),
             GENSHIN_SPEC_SHININESS,
@@ -570,8 +713,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let metal_uv = uv + view_normal.xy *
                 (packed_map_b.b - 0.5) * GENSHIN_METAL_VIEW_SHIFT;
             let metal_map = apply_swizzle(
-                textureSample(packed_map_b_texture, packed_map_b_sampler, metal_uv),
-                material.swizzle_packed_map_b,
+                anime_sample_packed_map_b(slot, metal_uv),
+                mat.swizzle_packed_map_b,
             );
             diffuse = diffuse * (metal_map.g * GENSHIN_METAL_DIFFUSE_GAIN);
             specular = specular * metal_map.r;
@@ -597,11 +740,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         color = diffuse + specular;
 
         @if(HAS_NORMAL_MAP) {
-            let normal_sample = textureSample(normal_texture, normal_sampler, uv);
+            let normal_sample = anime_sample_normal(slot, uv);
             color = color * normal_sample.b;
         }
         @if(HAS_MATCAP_ARRAY) {
-            let matcap_sample = textureSample(matcap_array_texture, matcap_array_sampler, uv, 0);
+            let matcap_sample = anime_sample_matcap(slot, uv, 0);
             color = color * matcap_sample.a;
         }
     }
@@ -611,7 +754,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // not double-darkened to black. Only face materials (material_kind == 1)
     // consume scene shadows through this path.
     @if(FACE_SDF_ENABLED && !PREPASS_PIPELINE) {
-        if (material.material_kind == 1u) {
+        if (mat.material_kind == 1u) {
             var face_scene_visibility = anime_directional_shadow_visibility(
                 in.world_position,
                 safe_normalize(in.world_normal),
@@ -638,7 +781,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // FACE-03: contact shadows on non-face anime surfaces (body/collar/feet)
     // with a safe minimum multiplier.
     @if(CONTACT_SHADOWS && DEPTH_PREPASS && !PREPASS_PIPELINE) {
-        if (material.material_kind != 1u) {
+        if (mat.material_kind != 1u) {
             let contact_visibility = anime_contact_shadow_visibility(
                 in.world_position.xyz,
                 in.position.xy,

@@ -2,7 +2,98 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::prelude::*;
 
-use crate::{AnimeMaterialConfig, AnimeMaterialKind, AnimePreset, AnimePresetKey, PackedMapBRole};
+use crate::{
+    AnimeMaterialConfig, AnimeMaterialKind, AnimePreset, AnimePresetKey, AnimeQualityPreset,
+    PackedMapBRole,
+};
+
+/// WESL shader-def injected by Bevy's material pipeline when bindless resources
+/// are active on the current device.
+pub const ANIME_BINDLESS_SHADER_DEF: &str = "BINDLESS";
+/// Number of material texture slots that participate in bindless arrays.
+pub const BINDLESS_TEXTURE_SLOTS: u32 = 6;
+/// Number of sampler/binding-array elements Bevy's `AsBindGroup` derive counts:
+/// one per texture binding (6) plus one per sampler binding (6).
+pub const BINDLESS_SAMPLER_ELEMENT_FACTOR: u32 = 12;
+
+/// Runtime capabilities relevant to Bevy 0.20 bindless material support.
+///
+/// The derived `AsBindGroup::bindless_supported` implementation requires both
+/// `TEXTURE_BINDING_ARRAY` and `BUFFER_BINDING_ARRAY` for this material (the
+/// two uniforms become buffer binding arrays), a nonzero storage-buffer limit
+/// (bindless uniforms are promoted to read-only storage buffers), and enough
+/// binding-array sampler elements for every texture/sampler binding multiplied
+/// by the slab limit (`12 * limit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BindlessCapabilities {
+    pub texture_binding_array: bool,
+    pub buffer_binding_array: bool,
+    pub max_storage_buffers_per_shader_stage: u32,
+    pub max_binding_array_sampler_elements_per_shader_stage: u32,
+}
+
+impl BindlessCapabilities {
+    /// Whether the plain non-bindless fallback is required.
+    pub const fn fallback() -> Self {
+        Self {
+            texture_binding_array: false,
+            buffer_binding_array: false,
+            max_storage_buffers_per_shader_stage: 0,
+            max_binding_array_sampler_elements_per_shader_stage: 0,
+        }
+    }
+
+    /// Whether Bevy can use the bindless path for [`crate::AnimeCharacterMaterial`]
+    /// with the given slab resource limit.
+    pub const fn supports_anime_material(self, slab_resource_limit: u32) -> bool {
+        slab_resource_limit > 1
+            && self.texture_binding_array
+            && self.buffer_binding_array
+            && self.max_storage_buffers_per_shader_stage > 0
+            && self.max_binding_array_sampler_elements_per_shader_stage
+                >= BINDLESS_SAMPLER_ELEMENT_FACTOR.saturating_mul(slab_resource_limit)
+    }
+}
+
+/// Selected material resource binding path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BindlessPath {
+    Bindless,
+    NonBindless,
+}
+
+impl BindlessPath {
+    /// Whether the bindless (`BINDLESS` shader-def) path is selected.
+    pub const fn is_bindless(self) -> bool {
+        matches!(self, Self::Bindless)
+    }
+}
+
+/// Quality-grade gate for the bindless path (`docs/architecture.md` §6.2).
+///
+/// `PcHigh` and `MobileMedium` allow bindless; `WebLow` always uses the
+/// non-bindless fallback. Actual device capability checks are applied by
+/// [`select_bindless_path`].
+pub const fn quality_supports_bindless(quality: AnimeQualityPreset) -> bool {
+    !matches!(quality, AnimeQualityPreset::WebLow)
+}
+
+/// Combine the quality-grade gate and device capabilities into the concrete
+/// binding path. Any unsupported capability (including WebLow) yields the
+/// non-bindless fallback.
+pub const fn select_bindless_path(
+    quality: AnimeQualityPreset,
+    capabilities: BindlessCapabilities,
+    slab_resource_limit: u32,
+) -> BindlessPath {
+    if quality_supports_bindless(quality)
+        && capabilities.supports_anime_material(slab_resource_limit)
+    {
+        BindlessPath::Bindless
+    } else {
+        BindlessPath::NonBindless
+    }
+}
 
 /// Process-global render feature switches that participate in material shader
 /// specialization (`DEPTH_EDGE_LIGHT_ENABLED` / `HAIR_SHADOW_ENABLED`).

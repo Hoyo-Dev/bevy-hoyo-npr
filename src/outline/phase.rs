@@ -43,6 +43,7 @@ use bevy::{
         batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
         camera::ExtractedCamera,
         erased_render_asset::ErasedRenderAssets,
+        material_bind_groups::material_uses_bindless_resources,
         mesh::{
             MeshVertexBufferLayoutRef, RenderMesh,
             allocator::{MeshAllocator, MeshSlabs},
@@ -182,6 +183,9 @@ struct AnimeOutlinePipeline {
     shader: Handle<Shader>,
     material_layout: BindGroupLayoutDescriptor,
     settings_layout: BindGroupLayoutDescriptor,
+    /// Whether the shared `AnimeCharacterMaterial` bind group uses Bevy's
+    /// bindless layout on the current device (PERF-01).
+    bindless: bool,
 }
 
 /// GPU bind group layout for the per-settings outline uniform (group 4).
@@ -396,6 +400,9 @@ impl SpecializedMeshPipeline for AnimeOutlinePipeline {
             "MATERIAL_BIND_GROUP".into(),
             MATERIAL_BIND_GROUP_INDEX as u32,
         ));
+        if self.bindless {
+            descriptor.vertex.shader_defs.push("BINDLESS".into());
+        }
 
         // Reuse the mesh's existing vertex buffer layout: append the custom
         // `_SMOOTH_NORMAL` attribute at the next free shader location instead
@@ -439,6 +446,9 @@ impl SpecializedMeshPipeline for AnimeOutlinePipeline {
                 "MATERIAL_BIND_GROUP".into(),
                 MATERIAL_BIND_GROUP_INDEX as u32,
             ));
+            if self.bindless {
+                fragment.shader_defs.push("BINDLESS".into());
+            }
         }
 
         // Reuse the main material bind group layout at group 3 and add the
@@ -467,6 +477,7 @@ fn init_anime_outline_pipeline(
     render_device: Res<RenderDevice>,
 ) {
     let shader = asset_server.load(ANIME_OUTLINE_SHADER_PATH);
+    let bindless = material_uses_bindless_resources::<AnimeCharacterMaterial>(&render_device);
     let material_layout =
         <AnimeCharacterMaterial as AsBindGroup>::bind_group_layout_descriptor(&render_device);
     let settings_layout = outline_settings_layout_descriptor();
@@ -480,6 +491,7 @@ fn init_anime_outline_pipeline(
         shader,
         material_layout,
         settings_layout,
+        bindless,
     });
 }
 
