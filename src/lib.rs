@@ -5,6 +5,8 @@ use bevy::app::App;
 pub mod assets;
 pub mod components;
 pub mod config;
+#[cfg(feature = "dev")]
+pub mod dev;
 pub mod face;
 pub mod material;
 pub mod outline;
@@ -15,6 +17,8 @@ pub mod preset;
 pub use assets::*;
 pub use components::*;
 pub use config::*;
+#[cfg(feature = "dev")]
+pub use dev::*;
 pub use face::*;
 pub use material::*;
 pub use outline::edge_light::*;

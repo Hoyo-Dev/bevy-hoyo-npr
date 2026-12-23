@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use bevy::reflect::std_traits::ReflectDefault;
 
 use crate::assets::AnimeAssetPlugin;
 use crate::components::{
@@ -6,7 +7,8 @@ use crate::components::{
     AnimeMaterialPreset, AnimeOutline, AnimeOutlineSettings, HeadDirectionTracker,
 };
 use crate::config::{
-    AnimeMaterialConfig, AnimeMaterialKind, AnimeOutlineWeightChannel, ChannelSwizzle,
+    AnimeCameraPreset, AnimeDayNight, AnimeMaterialConfig, AnimeMaterialKind,
+    AnimeOutlineWeightChannel, AnimeQualityPreset, AnimeTextureSlot, ChannelSwizzle,
     PackedMapBRole, SwizzleChannel,
 };
 use crate::face::{AnimeFacePlugin, AnimeRigSyncPlugin};
@@ -14,12 +16,14 @@ use crate::material::AnimeMaterialPlugin;
 use crate::outline::{AnimeOutlinePlugin, edge_light::AnimeCameraPresetPlugin};
 use crate::preset::{AnimePreset, AnimePresetKey};
 
-// Mark optional dependencies as used until their integrations land in TOOL-03.
-#[cfg(feature = "dev")]
-use bevy_inspector_egui as _;
-
 /// Registers the Reflect surface required by manifest/extras conversion and
 /// `bevy_skein` component instantiation.
+///
+/// Every public component/configuration/resource type is registered here once
+/// (Bevy's `register_type` is idempotent, so sub-plugin registrations do not
+/// panic). `ReflectDefault` is added for all types that implement `Default` so
+/// editors/inspectors can construct fresh values even when the derive did not
+/// list `Default` explicitly.
 pub(crate) fn register_anime_types(app: &mut App) {
     app.register_type::<AnimePreset>()
         .register_type::<AnimePresetKey>()
@@ -37,7 +41,28 @@ pub(crate) fn register_anime_types(app: &mut App) {
         .register_type::<SwizzleChannel>()
         .register_type::<PackedMapBRole>()
         .register_type::<AnimeMaterialKind>()
-        .register_type::<[f32; 3]>();
+        .register_type::<AnimeTextureSlot>()
+        .register_type::<AnimeCameraPreset>()
+        .register_type::<AnimeQualityPreset>()
+        .register_type::<AnimeDayNight>()
+        .register_type::<[f32; 3]>()
+        .register_type_data::<AnimePreset, ReflectDefault>()
+        .register_type_data::<AnimeOutline, ReflectDefault>()
+        .register_type_data::<AnimeEyebrowOverlay, ReflectDefault>()
+        .register_type_data::<AnimeHairPart, ReflectDefault>()
+        .register_type_data::<AnimeHairShadowProxy, ReflectDefault>()
+        .register_type_data::<AnimeHeadBoneTag, ReflectDefault>()
+        .register_type_data::<HeadDirectionTracker, ReflectDefault>()
+        .register_type_data::<AnimeOutlineSettings, ReflectDefault>()
+        .register_type_data::<AnimeOutlineWeightChannel, ReflectDefault>()
+        .register_type_data::<AnimeMaterialPreset, ReflectDefault>()
+        .register_type_data::<AnimeMaterialConfig, ReflectDefault>()
+        .register_type_data::<ChannelSwizzle, ReflectDefault>()
+        .register_type_data::<PackedMapBRole, ReflectDefault>()
+        .register_type_data::<AnimeMaterialKind, ReflectDefault>()
+        .register_type_data::<AnimeCameraPreset, ReflectDefault>()
+        .register_type_data::<AnimeQualityPreset, ReflectDefault>()
+        .register_type_data::<AnimeDayNight, ReflectDefault>();
 }
 
 /// Main plugin for the unified Genshin Classic / ZZZ Hybrid PBR NPR character renderer.
@@ -74,6 +99,10 @@ impl Plugin for AnimeCharacterPlugin {
         }
         if !app.is_plugin_added::<AnimeFacePlugin>() {
             app.add_plugins(AnimeFacePlugin);
+        }
+        #[cfg(feature = "dev")]
+        if !app.is_plugin_added::<crate::dev::AnimeLookDevPlugin>() {
+            app.add_plugins(crate::dev::AnimeLookDevPlugin);
         }
     }
 }
