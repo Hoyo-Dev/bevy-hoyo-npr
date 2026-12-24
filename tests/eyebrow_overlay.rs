@@ -622,15 +622,33 @@ fn offscreen_eyebrow_overlay_shows_through_bangs_and_respects_occluders_and_cull
     );
 }
 
-fn solid_overlay_image(rgba: [u8; 4]) -> Image {
+/// Non-uniform character-atlas-like texture: the entire border and corners
+/// (including `(0, 0)`) are transparent `RGBA=(0,0,0,0)`, while the central UV
+/// region `u, v in [0.25, 0.75]` is the target opaque texel color. If the
+/// overlay shader drops `out.uv`, every fragment samples `(0, 0)` and is
+/// discarded by the alpha cutoff, so the center never shows the target color.
+fn atlas_overlay_image(size: u32, center_rgba: [u8; 4]) -> Image {
+    assert!(
+        size >= 8,
+        "atlas must be large enough for a transparent border"
+    );
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
+    let low = (size as f32 * 0.25).floor() as u32;
+    let high = (size as f32 * 0.75).ceil() as u32;
+    for y in low..high {
+        for x in low..high {
+            let offset = ((y * size + x) * 4) as usize;
+            pixels[offset..offset + 4].copy_from_slice(&center_rgba);
+        }
+    }
     Image::new(
         Extent3d {
-            width: 1,
-            height: 1,
+            width: size,
+            height: size,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        rgba.to_vec(),
+        pixels,
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     )
@@ -640,6 +658,10 @@ fn is_overlay_orange(pixel: [u8; 4]) -> bool {
     pixel[0] > 170 && (60..200).contains(&pixel[1]) && pixel[2] < 120
 }
 
+fn is_hair_red(pixel: [u8; 4]) -> bool {
+    pixel[0] > 140 && pixel[1] < 110 && pixel[2] < 110
+}
+
 #[test]
 #[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
 fn offscreen_textured_eyebrow_overlay_uses_material_texture_and_crops_alpha_zero() {
@@ -647,7 +669,7 @@ fn offscreen_textured_eyebrow_overlay_uses_material_texture_and_crops_alpha_zero
     let subscriber = bevy::log::tracing_subscriber::registry().with(captured_errors.clone());
     let _log_guard = tracing::subscriber::set_default(subscriber);
 
-    let build_scene = |overlay_rgba: [u8; 4]| -> (OffscreenApp, PixelRegion) {
+    let build_scene = |overlay_center_rgba: [u8; 4]| -> (OffscreenApp, PixelRegion) {
         let mut offscreen = new_eyebrow_offscreen(OffscreenConfig {
             width: 256,
             height: 256,
@@ -680,7 +702,7 @@ fn offscreen_textured_eyebrow_overlay_uses_material_texture_and_crops_alpha_zero
         let hair_material = make_material(world, [200, 40, 40]);
         let base_color = world
             .resource_mut::<Assets<Image>>()
-            .add(solid_overlay_image(overlay_rgba));
+            .add(atlas_overlay_image(64, overlay_center_rgba));
         let overlay_material = world.resource_mut::<Assets<AnimeCharacterMaterial>>().add(
             AnimeCharacterMaterial::new(
                 AnimePreset::ZzzHybridPbr,
@@ -714,7 +736,10 @@ fn offscreen_textured_eyebrow_overlay_uses_material_texture_and_crops_alpha_zero
         (offscreen, region)
     };
 
-    // Opaque orange texture: overlay shows the real base_color texture, not cyan.
+    // Non-uniform opaque atlas: only the central UV region (u, v in
+    // [0.25, 0.75]) carries opaque orange; the `(0, 0)` corner/border is
+    // transparent `(0, 0, 0, 0)`. Dropping `out.uv` would sample `(0, 0)` and
+    // discard every fragment, hiding the orange center.
     let (mut textured, region) = build_scene([255, 130, 50, 255]);
     let (image, _) = textured
         .capture_and_save("eyebrow_overlay_textured.png")
@@ -733,17 +758,32 @@ fn offscreen_textured_eyebrow_overlay_uses_material_texture_and_crops_alpha_zero
             }
         }
     }
-    println!("[eyebrow_overlay] textured overlay orange={orange} cyan={cyan}");
+    let center_pixel = image
+        .pixel(128, 123)
+        .expect("center overlay probe in bounds");
+    let left_edge_pixel = image.pixel(78, 123).expect("left border probe in bounds");
+    let right_edge_pixel = image.pixel(178, 123).expect("right border probe in bounds");
+    println!(
+        "[eyebrow_overlay] atlas textured overlay orange={orange} cyan={cyan} center={center_pixel:?} left_edge={left_edge_pixel:?} right_edge={right_edge_pixel:?}"
+    );
     assert!(
-        orange > 500,
-        "textured AnimeEyebrowOverlay must show sampled base_color orange over bangs, got {orange}"
+        orange > 300,
+        "non-uniform atlas overlay must sample the opaque central UV region over bangs, got {orange} orange pixels"
+    );
+    assert!(
+        is_overlay_orange(center_pixel),
+        "center UV region must show the sampled base_color orange, got {center_pixel:?}"
     );
     assert_eq!(
         cyan, 0,
         "textured AnimeEyebrowOverlay must not output the cyan debug color, got {cyan}"
     );
+    assert!(
+        is_hair_red(left_edge_pixel) && is_hair_red(right_edge_pixel),
+        "transparent UV border regions (including (0,0) corner) must be discarded so bangs stay visible, got left={left_edge_pixel:?} right={right_edge_pixel:?}"
+    );
 
-    // alpha = 0 texture: fragment discarded, bangs stay red and no overlay appears.
+    // alpha = 0 atlas: fragment discarded, bangs stay red and no overlay appears.
     let (mut cropped, region) = build_scene([255, 130, 50, 0]);
     let (image, _) = cropped
         .capture_and_save("eyebrow_overlay_alpha_zero.png")
@@ -765,7 +805,7 @@ fn offscreen_textured_eyebrow_overlay_uses_material_texture_and_crops_alpha_zero
         "alpha=0 overlay texels must be discarded, got {alpha_zero_orange} overlay pixels"
     );
     assert!(
-        hair_pixel[0] > 140 && hair_pixel[1] < 110 && hair_pixel[2] < 110,
+        is_hair_red(hair_pixel),
         "bangs must remain visible through alpha=0 overlay, got {hair_pixel:?}"
     );
 

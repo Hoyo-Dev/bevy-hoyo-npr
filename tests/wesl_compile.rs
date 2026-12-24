@@ -616,6 +616,10 @@ fn eyebrow_overlay_wesl_compiles_and_validates_default_combination() {
     assert!(shader_source.contains("EYEBROW_OVERLAY_COLOR"));
     assert!(shader_source.contains("overlay_base_color_texture"));
     assert!(shader_source.contains("overlay_uniform"));
+    assert!(
+        shader_source.contains("out.uv = vertex_data.uv"),
+        "eyebrow_overlay.wesl vertex stage must forward vertex_data.uv to out.uv"
+    );
 
     let base_defs = [
         "MESH_PIPELINE",

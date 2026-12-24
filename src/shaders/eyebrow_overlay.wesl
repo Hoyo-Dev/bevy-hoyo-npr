@@ -103,6 +103,10 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     out.world_normal = world_normal;
     out.position = position_world_to_clip(world_position.xyz);
 
+    @if(VERTEX_UVS_A) {
+        out.uv = vertex_data.uv;
+    }
+
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_no_morph.instance_index;
 
