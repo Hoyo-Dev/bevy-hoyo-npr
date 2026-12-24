@@ -9,9 +9,15 @@
 
 pub mod edge_light;
 pub mod phase;
+/// Internal stage probe (`FND-07`): not part of the stable public API and may
+/// move behind a feature flag or become `pub(crate)` in a later release.
+#[doc(hidden)]
 pub mod probe;
 
 pub use phase::*;
+// Internal stage probe exports are kept accessible for `tests/multiphase_probe.rs`
+// but hidden from public API docs; see `probe` module docs.
+#[doc(hidden)]
 pub use probe::*;
 
 use std::collections::HashSet;

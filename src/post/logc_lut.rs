@@ -11,7 +11,7 @@
 //! pass so the image is never double-mapped. Without a LUT handle the pass is
 //! not scheduled and has zero side effects.
 //!
-//! Bevy 0.20's [`FullscreenMaterialPlugin`] / [`FullscreenMaterial`] trait
+//! Bevy 0.20's `FullscreenMaterialPlugin` / [`FullscreenMaterial`] trait
 //! provides extraction, dynamic uniform preparation and the fullscreen-triangle
 //! schedule ordering, but its pipeline only binds the source texture, one
 //! sampler and the material uniform. The LUT needs two additional bindings
@@ -363,8 +363,12 @@ impl FullscreenMaterial for AnimeLogcLutMaterial {
     }
 
     fn schedule_configs(system: ScheduleConfigs<BoxedSystem>) -> ScheduleConfigs<BoxedSystem> {
+        // `AnimeRenderSet::PostLogcLut` is already configured as a child of
+        // `Core3dSystems::PostProcess` and `.before(tonemapping)` in
+        // `build_logc_lut_pass`; adding `Core3dSystems::PostProcess` directly
+        // here would create a redundant set-hierarchy edge and trigger Bevy's
+        // `hierarchy contains redundant edge(s)` warning.
         system
-            .in_set(Core3dSystems::PostProcess)
             .in_set(AnimeRenderSet::PostLogcLut)
             .before(tonemapping)
     }
