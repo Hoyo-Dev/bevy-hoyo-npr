@@ -1,6 +1,6 @@
 # hoyo-npr-tools
 
-`bevy_hoyo_npr` 的离线资产工具（CLI 名称固定为 `hoyo-npr-tools`），不依赖 Python / Blender，也不改动根 `Cargo.toml` / `Cargo.lock`。规范依据为 [`docs/asset_spec.md`](../../docs/asset_spec.md) 与 [`docs/architecture.md`](../../docs/architecture.md) §8.1。
+`bevy_hoyo_npr` 的离线资产工具（CLI 名称固定为 `hoyo-npr-tools`），不依赖 Python / Blender，也不改动根 `Cargo.toml` / `Cargo.lock`。规范依据为 [`docs/asset_spec.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/asset_spec.md) 与 [`docs/architecture.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/architecture.md) §8.1。
 
 ## 子命令总览
 

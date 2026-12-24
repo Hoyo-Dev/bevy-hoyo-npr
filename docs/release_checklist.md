@@ -8,7 +8,9 @@
 
 ### 1.1 版本、工具链与依赖树
 
-- [ ] 根 `Cargo.toml` 的 `bevy` 仍锁定 `=0.20.1`，`rust-version = "1.97.1"`，`edition = "2024"`，`license = "MIT OR Apache-2.0"`。
+- [ ] 根 `Cargo.toml` 的 `bevy` 为 `bevy = "0.20.1"`（caret `>=0.20.1, <0.21`，`0.20.1` 为最低验证版本；dev-dependencies 同步），`rust-version = "1.97.1"`，`edition = "2024"`，`license = "MIT OR Apache-2.0"`。
+- [ ] 根与 `crates/hoyo-npr-tools/Cargo.toml` 的发布元数据齐全：`readme`、`repository`、`homepage`、`documentation`、`keywords`、`categories`（均为 crates.io 合法分类）、`[package.metadata.docs.rs]`（`all-features = true`；根另含 `rustdoc-args = ["--cfg", "docsrs"]`）。
+- [ ] 可选依赖 `bevy_skein = "0.7.0"`、`bevy-inspector-egui = "0.38.0"` 均为合法 caret 版本，无 path/git 依赖。
 - [ ] 根 `Cargo.toml` 的 `bevy` 依赖保持 `default-features = false`，仅启用 `std`、`async_executor`、`bevy_log`、`bevy_asset`、`bevy_pbr`、`bevy_gltf`。
 - [ ] 根 features 仅 `default = []`、`skein`、`dev`。
 - [ ] 普通库依赖树不含 `bevy_winit`、`bevy_audio`、`bevy_ui`：
@@ -33,7 +35,9 @@
   ```
 
 - [ ] `assets/fixtures/golden/manifest.json` 的 schema v1 / SHA-256 / `.meta` 与贴图硬约束全部匹配。
-- [ ] 未改动冻结的架构契约命名、绑定槽位与渲染阶段顺序；若有实现适配，已在对应 issue/ADR 记录。
+- [ ] 真模型适配能力已覆盖并有测试：`DOUBLE_SIDED` 双面渲染与背面法线翻转（`tests/double_sided.rs`）、Genshin `256×20` 双行复制 Ramp 兼容（`tests/texture_diagnostics.rs`）、材质 alpha 模式 `alpha_mode`/`alpha_multiplier` 与 glTF `alphaMode`/`alphaCutoff` 转换（`tests/gltf_conversion.rs`、`tests/material_zzz.rs`）、`Face` 独立柔和阴影色 `face_shadow_day_tint`/`night_tint`、头发 `hair_shininess` 与描边色板 sRGB 转换辅助（`tests/material_genshin.rs`、`tests/hair_shadow.rs`、`tests/outline_styled.rs`）、`_SMOOTH_NORMAL` 平滑法线（`tests/smooth_normals.rs`）。
+- [ ] 贴图化眉毛 overlay 与 `@builtin(front_facing)`/UV 转发、非均匀图集用例通过（`tests/eyebrow_overlay.rs`、`tests/wesl_compile.rs`、`tests/hair_shadow.rs`）。
+- [ ] 未改动冻结的架构契约命名、绑定槽位与渲染阶段顺序；若有实现适配，已在对应 issue/ADR 记录（`DOUBLE_SIDED` 第 8 位仅管线特化、`alpha_mode` 等扩展见 `docs/asset_spec.md` §3.5.1/§3.8.1/§3.9.1 与 `docs/architecture.md` §3.2）。
 
 ### 1.3 合规与仓库卫生
 
@@ -45,7 +49,7 @@
   ```
 
 - [ ] `git ls-files` 中无 `bevy_anime_char` / `raiden-health` 等旧项目名称残留。
-- [ ] 许可文件 `LICENSE-MIT`、`LICENSE-APACHE` 存在；新增源码/脚本带 `MIT OR Apache-2.0`（或 SPDX 标识）。
+- [ ] 许可文件 `LICENSE-MIT`、`LICENSE-APACHE` 在仓库根与 `crates/hoyo-npr-tools/` 均存在（子 crate 副本与根逐字节一致）；新增源码/脚本带 `MIT OR Apache-2.0`（或 SPDX 标识）。
 - [ ] 无复制自 GPL 项目（如 `PaoloESAN/gacha-setup`）的代码、着色器图、模型或贴图；`PaoloESAN/gacha-setup` 仅作为概念参考。
 - [ ] `refs/` 仍被 `.gitignore` 忽略且仅本地存在。
 - [ ] 回归基线 `tests/baselines/*.png` 体积小巧可控（当前 10 张，合计约 74 KiB，单张均远小于 32 KiB 级别预算；M4 `m4_tier_*.png` 每张 < 32 KiB）。
@@ -58,7 +62,31 @@
 - [ ] 所有 Markdown 相对链接指向真实存在的文件/锚点。
 - [ ] `docs/architecture.md` 末尾验证状态已收口到 M0–M4 最终状态，并明确列出需另行验证的环境。
 
-### 1.5 本地门禁（串行执行；全量检查同一时间只允许一个 worker）
+### 1.5 打包与发布候选检查（Wave 1A 元数据/包体裁剪）
+
+- [ ] `cargo fmt --all -- --check` 退出码 `0`。
+- [ ] 根包的 `exclude` 裁剪生效且运行时资产完整：
+
+  ```powershell
+  cargo package --list -p bevy_hoyo_npr --allow-dirty
+  ```
+
+  确认包含全部 11 个 `src/shaders/**/*.wesl`、`README.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`assets/templates/`；不包含 `refs/`、`tests/`、`docs/`、`tools/`、`scripts/`、`examples/`、`assets/fixtures/`、`crates/`、`*.blend`、`*.glb`、`.github/`、`AGENTS.md`。`src/` 中无指向被排除目录的 `include_bytes!` / `include_str!` / `embedded_asset!`（全部 `embedded_asset!` 仅指向 `src/shaders/`）。
+- [ ] 工具 crate 打包清单完整：
+
+  ```powershell
+  cargo package --list -p hoyo-npr-tools --allow-dirty
+  ```
+
+  确认包含 `LICENSE-MIT`、`LICENSE-APACHE`、`README.md`、`src/*.rs`。
+- [ ] `cargo check --workspace` 通过，`bevy = "0.20.1"` 约束正常解析且 `Cargo.lock` 一致、无未评审依赖漂移。
+- [ ] `cargo package -p bevy_hoyo_npr --allow-dirty` 与 `cargo package -p hoyo-npr-tools --allow-dirty` 打包校验通过（`examples/` 与 `assets/fixtures/` 已排除，不触发缺夹具编译）。
+- [ ] 依次执行 `cargo publish --dry-run -p hoyo-npr-tools --allow-dirty` 与 `cargo publish --dry-run -p bevy_hoyo_npr --allow-dirty`，退出码 `0`，确认无缺失元数据/许可/链接错误。
+- [ ] 外部消费者冒烟：在仓库外临时目录创建独立 crate，以打包产物（`.crate` 解包路径或 registry/path 依赖）依赖 `bevy_hoyo_npr`（默认 features，最小 `App` 注册 `AnimeCharacterPlugin` 的 `cargo check`/构建），确认发布包内 WESL 内嵌资源与 `assets/templates/` 可用；工具 crate 同样以独立临时 crate 依赖并运行 `info`/`texture-check` 冒烟。
+- [ ] 发布包内链接检查：`crates/hoyo-npr-tools/README.md` 与 `src/lib.rs` 指向 `docs/asset_spec.md` / `docs/architecture.md` 的链接使用 GitHub 绝对 URL，不在包内相对路径失效。
+- [ ] 本波（Wave 1A）不执行 `git tag`、GitHub Release、真实 `cargo publish` 或推送 `main`；待 Wave 2 统一合入并通过串行双门禁后由发布负责人执行。
+
+### 1.6 本地门禁（串行执行；全量检查同一时间只允许一个 worker）
 
 - [ ] 快速检查退出码 `0`：
 
@@ -82,11 +110,11 @@
 - [ ] 合并前核对 `git status` 与 `git diff --cached --name-only`，确认零 `refs/` / `*.blend` / `tests/output/` / `screenshots/`。
 - [ ] 提交、同步并推送 `origin/main`，随后同步本地主检出。
 
-### 1.6 发布后/收尾
+### 1.7 发布后/收尾
 
-- [ ] 记录本次发布的 commit SHA、门禁命令与退出结果、已修改文档清单。
+- [ ] 记录本次发布的 commit SHA（含 `c47d38f` 之后的 Wave 1A/1B 提交）、门禁命令与退出结果、已修改文档清单。
 - [ ] 在 issue 收尾评论中如实标注未验证平台（见第 3 节），不得虚报通过。
-- [ ] Epic `#5`（M4）与 `#37`（DOC-01）由协调者核验后关闭；全部 5 个 Epic / 32 个 Issue 收口。
+- [ ] Epic `#5`（M4）与 `#37`（DOC-01）由协调者核验后关闭；全部 5 个 Epic / 32 个 Issue 收口（v0.1.0 发布准备 Wave 1A/1B 与 Wave 2 串行双门禁另行跟踪）。
 
 ## 2. CI 离屏 GPU 测试方案
 
@@ -181,3 +209,14 @@ jobs:
 - `.\scripts\check.ps1 -Gpu`：退出码 `0`，全部 M1/M2/M3/M4 GPU 基线与离屏测试通过，零 wgpu validation error。
 - `git ls-files` 合规扫描：零 `refs/`、零 `*.blend`、零 `tests/output/`、零 `screenshots/`、零 `bevy_anime_char` / `raiden-health` 残留。
 - `tests/baselines/`：10 张 PNG，合计约 74 KiB。
+
+## 5. v0.1.0 发布准备 Wave 1A 验证记录
+
+以下结果基于 `c47d38f` 之后的工作分支记录（2026-12-24，Wave 1A：元数据、许可文件、包体裁剪与 `bevy` 依赖约束；Wave 1B 的 `src/`、README、CHANGELOG 改动并行进行）：
+
+- `cargo fmt --all -- --check`：退出码 `0`。
+- `cargo check --workspace`：退出码 `0`，`bevy = "0.20.1"`（caret `>=0.20.1, <0.21`）解析到 `0.20.1`，`Cargo.lock` 无变化。
+- `cargo package --list -p bevy_hoyo_npr --allow-dirty`：51 个文件，含全部 11 个 `.wesl`、`README.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`assets/templates/`；无 `refs/`、`tests/`、`docs/`、`tools/`、`scripts/`、`examples/`、`assets/fixtures/`、`crates/`、`*.blend`、`*.glb`。`.crate` 约 966.1 KiB（压缩后约 220.4 KiB）。
+- `cargo package --list -p hoyo-npr-tools --allow-dirty`：11 个文件，含 `LICENSE-MIT`、`LICENSE-APACHE`、`README.md`、`src/{lib,main,sdf,texture}.rs`；`.crate` 约 204.9 KiB（压缩后约 46.0 KiB）。
+- 两个包在 `cargo package --no-verify` 时均出现 `package.homepage` 与 `package.repository` 相同的 `cargo::redundant_homepage` 警告（仅为提示，不影响打包）；按发布元数据要求保留两者。
+- 未在本波执行：真实 `cargo publish`、`git tag`、GitHub Release、推送 `main`、全量 `-Gpu` 门禁（留待 Wave 2 串行执行）；外部消费者冒烟与 `cargo publish --dry-run` 列入第 1.5 节发布前检查项，尚未在本记录中声称通过。

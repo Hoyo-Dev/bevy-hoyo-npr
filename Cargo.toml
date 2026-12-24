@@ -5,6 +5,31 @@ edition = "2024"
 rust-version = "1.97.1"
 license = "MIT OR Apache-2.0"
 description = "Unified Genshin Classic / ZZZ Hybrid PBR NPR character rendering plugin for Bevy 0.20"
+readme = "README.md"
+repository = "https://github.com/Hoyo-Dev/bevy-hoyo-npr"
+homepage = "https://github.com/Hoyo-Dev/bevy-hoyo-npr"
+documentation = "https://docs.rs/bevy_hoyo_npr"
+keywords = ["bevy", "npr", "anime", "toon", "shader"]
+categories = ["game-development", "rendering", "graphics"]
+exclude = [
+    "refs/",
+    "tests/",
+    "docs/",
+    "tools/",
+    "scripts/",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".github/",
+    ".gitattributes",
+    ".gitignore",
+    "examples/",
+    "assets/fixtures/",
+    "crates/",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [workspace]
 members = ["crates/hoyo-npr-tools"]
@@ -16,12 +41,12 @@ skein = ["dep:bevy_skein"]
 dev = ["dep:bevy-inspector-egui"]
 
 [dependencies]
-bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "bevy_log", "bevy_asset", "bevy_pbr", "bevy_gltf"] }
+bevy = { version = "0.20.1", default-features = false, features = ["std", "async_executor", "bevy_log", "bevy_asset", "bevy_pbr", "bevy_gltf"] }
 bevy_skein = { version = "0.7.0", optional = true }
 bevy-inspector-egui = { version = "0.38.0", optional = true }
 
 [dev-dependencies]
-bevy = { version = "=0.20.1", default-features = false, features = ["3d"] }
+bevy = { version = "0.20.1", default-features = false, features = ["3d"] }
 wesl = { version = "0.6.0", features = ["naga-ext"] }
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 

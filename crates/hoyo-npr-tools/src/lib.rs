@@ -2,7 +2,8 @@
 //!
 //! The crate exposes deterministic PNG helpers, 16-bit facial SDF map synthesis
 //! (`sdf`), and texture validation/packing (`texture`) matching
-//! `docs/asset_spec.md` for `bevy_hoyo_npr`.
+//! [`docs/asset_spec.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/asset_spec.md)
+//! for `bevy_hoyo_npr`.
 
 use std::fmt;
 use std::fs::File;

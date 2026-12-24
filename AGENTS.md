@@ -4,7 +4,7 @@ Agent 与协作者的入口导航和硬规则。本仓库交付统一的 **Gensh
 
 ## 核心硬规则
 
-- **引擎与工具链**：Bevy 固定为 `=0.20.1`（见 `Cargo.toml` 与 `src/lib.rs::ENGINE_VERSION`），Rust edition 2024，MSRV **1.97.1**。不要升级、放宽或绕过版本锁定。
+- **引擎与工具链**：Bevy 使用 `bevy = "0.20.1"`（caret `>=0.20.1, <0.21`，`0.20.1` 为最低验证版本，见 `Cargo.toml` 与 `src/lib.rs::ENGINE_VERSION`），Rust edition 2024，MSRV **1.97.1**。不要升高最低验证版本或引入不兼容改动。
 - **库最小 features**：根库 `bevy` 依赖保持 `default-features = false`，只启用 `std`、`async_executor`、`bevy_log`、`bevy_asset`、`bevy_pbr`、`bevy_gltf`；默认 features 为空。普通依赖树中不得出现 `bevy_winit`、`bevy_audio`、`bevy_ui`。仅 dev-dependencies 可启用 `3d` 及 `wesl`/`naga`；可选功能仅 `skein`、`dev`。
 - **依赖变更**：原则上不改动根 `Cargo.toml` / `Cargo.lock`；确需新增或调整依赖时，由对应的里程碑集成 issue 统一合入。
 - **本地验证三档**（统一入口 `scripts/check.ps1`，PowerShell，仓库根目录执行）：
