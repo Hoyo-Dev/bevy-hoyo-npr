@@ -16,7 +16,7 @@ use std::{
 
 use bevy::{
     app::{App, PluginsState, ScheduleRunnerPlugin, TaskPoolPlugin},
-    asset::{AssetPlugin, Assets, RenderAssetUsages},
+    asset::{AssetId, AssetPlugin, Assets, RenderAssetUsages},
     camera::{CameraPlugin, RenderTarget, visibility::NoFrustumCulling},
     core_pipeline::{
         CorePipelinePlugin,
@@ -38,11 +38,12 @@ use bevy::{
             registry::LookupSpan,
         },
     },
-    mesh::{Indices, MeshPlugin},
+    mesh::{Indices, Mesh, MeshPlugin},
     pbr::{MeshMaterial3d, PbrPlugin, StandardMaterial},
     prelude::*,
     render::{
         RenderPlugin,
+        mesh::MeshVertexBufferLayouts,
         render_resource::{
             Extent3d, PrimitiveTopology, TextureDimension, TextureFormat, TextureUsages,
         },
@@ -54,8 +55,8 @@ use bevy::{
 use bevy_hoyo_npr::{
     AnimeCharacterMaterial, AnimeMaterialConfig, AnimeMaterialKind, AnimeMaterialPlugin,
     AnimeOutline, AnimeOutlinePlugin, AnimeOutlineSettings, AnimeOutlineWeightChannel, AnimePreset,
-    genshin_outline_color, outline_palette_darken, srgb_to_linear_channel, srgb_to_linear_rgb,
-    zzz_outline_color,
+    genshin_outline_color, outline_palette_darken, smooth_normal_attribute, srgb_to_linear_channel,
+    srgb_to_linear_rgb, zzz_outline_color,
 };
 use common::offscreen::{
     AdapterSnapshot, CapturedImage, OffscreenApp, OffscreenConfig, PixelRegion, load_png,
@@ -1015,5 +1016,227 @@ fn offscreen_zzz_outline_supports_with_outline_color_override() {
         dynamic_count, 0,
         "ZZZ fixed outline override must not output dynamic HSV color {dynamic_lit:?}"
     );
+    assert_no_fatal_errors(&captured_errors);
+}
+
+/// UV sphere with only `POSITION` + `NORMAL` (24-byte interleaved stride) and
+/// no `_SMOOTH_NORMAL`, mirroring a glTF mesh rendered before the runtime
+/// outline fallback grows its stride to 40 bytes.
+fn sphere_mesh_position_normal(radius: f32, segments: u32, rings: u32) -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    for ring in 0..=rings {
+        let v = ring as f32 / rings as f32;
+        let phi = std::f32::consts::PI * v;
+        let sin_phi = phi.sin();
+        let cos_phi = phi.cos();
+        for segment in 0..=segments {
+            let u = segment as f32 / segments as f32;
+            let theta = std::f32::consts::TAU * u;
+            let normal = [sin_phi * theta.cos(), cos_phi, sin_phi * theta.sin()];
+            positions.push([normal[0] * radius, normal[1] * radius, normal[2] * radius]);
+            normals.push(normal);
+        }
+    }
+
+    let stride = segments + 1;
+    for ring in 0..rings {
+        for segment in 0..segments {
+            let a = ring * stride + segment;
+            let b = (ring + 1) * stride + segment;
+            let c = ring * stride + segment + 1;
+            let d = (ring + 1) * stride + segment + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn mesh_layout_info(world: &World, mesh_asset_id: AssetId<Mesh>) -> (u64, bool) {
+    let meshes = world
+        .resource::<Assets<Mesh>>()
+        .get(mesh_asset_id)
+        .expect("test mesh asset missing");
+    let mut layouts = MeshVertexBufferLayouts::default();
+    let layout = meshes.get_mesh_vertex_buffer_layout(&mut layouts);
+    (
+        layout.0.layout().array_stride,
+        layout.0.contains(smooth_normal_attribute()),
+    )
+}
+
+#[derive(Resource)]
+struct PendingRuntimeOutlineMount {
+    entity: Entity,
+    settings: AnimeOutlineSettings,
+    mounted: bool,
+}
+
+/// Runs in `PostUpdate`, after `ensure_outline_smooth_normals` has already
+/// executed for the frame. The extract schedule therefore queues the marker
+/// with the old 24-byte layout first; on the next frame `Update` mutates the
+/// mesh to 40 bytes and the queue must notice the layout change.
+fn mount_outline_in_post_update(
+    mut commands: Commands,
+    mut pending: ResMut<PendingRuntimeOutlineMount>,
+) {
+    if pending.mounted {
+        return;
+    }
+    commands
+        .entity(pending.entity)
+        .insert((AnimeOutline, pending.settings.clone()));
+    pending.mounted = true;
+}
+
+#[test]
+#[ignore = "requires GPU: run scripts/check.ps1 -Gpu"]
+fn offscreen_runtime_outline_mount_after_frame_requeues_changed_vertex_layout() {
+    let captured_errors = ErrorLogCapture::default();
+    let subscriber = bevy::log::tracing_subscriber::registry().with(captured_errors.clone());
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+
+    let mut offscreen = new_outline_styled_offscreen(256, 256);
+    let zone_zero = linear_rgb_to_srgb_bytes(genshin_outline_color([1.0, 1.0, 1.0, 0.1]));
+    let settings = AnimeOutlineSettings {
+        width: 4.0,
+        ..AnimeOutlineSettings::default()
+    };
+
+    let (entity, mesh_asset_id) = {
+        let world = offscreen.app.world_mut();
+        let material = add_character_material(
+            world,
+            AnimePreset::GenshinClassic,
+            AnimeMaterialKind::Body,
+            [235, 235, 235, 255],
+            [255, 255, 255, 26],
+        );
+        let mesh_handle = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(sphere_mesh_position_normal(0.6, 24, 16));
+        let mesh_asset_id = mesh_handle.id();
+        let entity = world
+            .spawn((
+                Mesh3d(mesh_handle),
+                MeshMaterial3d(material),
+                Visibility::Visible,
+                NoFrustumCulling,
+            ))
+            .id();
+        (entity, mesh_asset_id)
+    };
+
+    // Render several frames WITHOUT `AnimeOutline` while the mesh uses the
+    // original 24-byte stride and has no `_SMOOTH_NORMAL`.
+    offscreen.render_frames(3);
+    assert_eq!(
+        mesh_layout_info(offscreen.app.world(), mesh_asset_id),
+        (24, false),
+        "baseline mesh must have no _SMOOTH_NORMAL and a 24-byte stride"
+    );
+
+    offscreen.app.insert_resource(PendingRuntimeOutlineMount {
+        entity,
+        settings,
+        mounted: false,
+    });
+    offscreen
+        .app
+        .add_systems(PostUpdate, mount_outline_in_post_update);
+
+    // Frame N: PostUpdate mounts `AnimeOutline` after Update ran, so the
+    // outline queue first specializes for the old layout.
+    offscreen.render_frames(1);
+    assert_eq!(
+        mesh_layout_info(offscreen.app.world(), mesh_asset_id),
+        (24, false),
+        "frame N must extract the outline marker before runtime smooth-normal generation"
+    );
+
+    // Frame N+1: Update generates `_SMOOTH_NORMAL` (stride 24 -> 40) and the
+    // cached outline queue must re-specialize/rebind immediately.
+    offscreen.render_frames(1);
+    assert_eq!(
+        mesh_layout_info(offscreen.app.world(), mesh_asset_id),
+        (40, true),
+        "runtime fallback must insert _SMOOTH_NORMAL and grow the stride to 40 bytes"
+    );
+
+    let image = save_and_check(&mut offscreen, "outline_styled_runtime_layout.png");
+    let full = PixelRegion::full(image.width, image.height);
+    let outline_pixels = count_matching_pixels(&image, full, zone_zero, 18);
+    println!(
+        "[outline_styled] runtime layout outline pixels={outline_pixels} expected={zone_zero:?}"
+    );
+    assert!(
+        outline_pixels > 80,
+        "outline re-specialized after _SMOOTH_NORMAL insertion must still draw normal outline pixels, got {outline_pixels}"
+    );
+    assert!(
+        outline_pixels < 12_000,
+        "outline must stay a thin silhouette ring, got {outline_pixels} matching pixels (possible full-screen spikes)"
+    );
+
+    // The outline shell must produce left/right outline runs on the center row,
+    // not full-screen shards.
+    let runs = outline_runs_on_row(&image, 128, zone_zero, 18);
+    println!("[outline_styled] runtime layout center row runs={runs:?}");
+    assert!(
+        runs.len() >= 2,
+        "runtime-mounted outline should expose left/right silhouette runs, got {runs:?}"
+    );
+
+    // Screen borders must remain clean background (no full-screen spikes or
+    // abnormal brown/filled regions).
+    let border = 8u32;
+    let mut border_outline = 0u32;
+    let mut border_background = 0u32;
+    let mut border_total = 0u32;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            if x < border || y < border || x >= image.width - border || y >= image.height - border {
+                border_total += 1;
+                let pixel = image.pixel(x, y).expect("border pixel in bounds");
+                if matches_rgb(pixel, zone_zero, 18) {
+                    border_outline += 1;
+                }
+                if matches_rgb(pixel, BACKGROUND_RGB, 12) {
+                    border_background += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "[outline_styled] runtime layout border total={border_total} background={border_background} outline={border_outline}"
+    );
+    assert_eq!(
+        border_outline, 0,
+        "outline pixels must not spike across the screen border, got {border_outline}"
+    );
+    assert!(
+        border_background * 100 >= border_total * 90,
+        "screen borders must stay background after runtime layout change, got {border_background}/{border_total} background pixels"
+    );
+
+    // The sphere center should render the character material, not outline
+    // debris or a full-screen abnormal color.
+    let center = image.pixel(128, 128).expect("center pixel in bounds");
+    println!("[outline_styled] runtime layout center pixel={center:?}");
+    assert!(
+        !matches_rgb(center, zone_zero, 18),
+        "sphere center must keep material shading instead of outline color: {center:?}"
+    );
+
     assert_no_fatal_errors(&captured_errors);
 }

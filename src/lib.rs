@@ -10,7 +10,7 @@
 //! `MatCap` array, stylized GGX/hair highlights, ZZZ tangent-space normal
 //! mapping and HSV outline shading).
 //!
-//! Mount [`AnimeCharacterPlugin`] alongside Bevy's `DefaultPlugins` (or the
+//! Mount [`AnimeCharacterPlugin`](struct@AnimeCharacterPlugin) alongside Bevy's `DefaultPlugins` (or the
 //! render plugins of your choice), attach [`AnimeCameraPreset`] to the
 //! `Camera3d`, and provide `AnimeCharacterMaterial` assets converted from a
 //! manifest/glTF document via [`convert_gltf_materials`] or constructed with
@@ -62,7 +62,7 @@
 //!
 //! The camera needs `Msaa::Off`, `Tonemapping::Linear`, `DepthPrepass` and
 //! `NormalPrepass` for the full prepass-driven feature set; `AnimeCameraPreset`
-//! and `AnimeCameraPresetPlugin` (mounted by [`AnimeCharacterPlugin`]) enforce
+//! and `AnimeCameraPresetPlugin` (mounted by [`AnimeCharacterPlugin`](struct@AnimeCharacterPlugin)) enforce
 //! and diagnose this convention. LogC LUT grading additionally requires
 //! `AnimePostProcessPlugin` and a `Handle<Image>` in
 //! [`AnimeCameraPreset::logc_lut`].
@@ -75,15 +75,40 @@
 //!   Android/iOS mobile, macOS/Metal, full M4 regression on DX12, the
 //!   uniform-buffer skinning path (`SKINS_USE_UNIFORM_BUFFERS`), and the
 //!   optional Blender 5.2 smooth-normal bake script.
-//! - **`GltfLoader` duplicate-registration warning**: Bevy `0.20.1` keeps the
+//! - **`GltfLoader` override and zero-warning setup**: Bevy `0.20.1` keeps the
 //!   `GltfLoader` private inside `GltfPlugin::finish()` and exposes no API to
-//!   mutate an already-registered loader, so [`AnimeAssetPlugin`] re-registers
-//!   a glTF loader with the `_SMOOTH_NORMAL` custom vertex attribute and Bevy
-//!   logs a duplicate-loader warning. The new loader becomes active and
-//!   `_SMOOTH_NORMAL` loading works normally. To avoid the warning, configure
-//!   `GltfPlugin::default().add_custom_vertex_attribute(...)` yourself before
-//!   adding `GltfPlugin` (register both `_SMOOTH_NORMAL` and the stripped
-//!   `SMOOTH_NORMAL` lookup key); see the README for details.
+//!   mutate an already-registered loader. By default
+//!   [`AnimeAssetPlugin`](struct@AnimeAssetPlugin) (also mounted by
+//!   [`AnimeCharacterPlugin`](struct@AnimeCharacterPlugin)) re-registers a glTF
+//!   loader carrying the `_SMOOTH_NORMAL` custom vertex attribute, and Bevy
+//!   logs a duplicate-loader `WARN` when a glTF loader is already registered.
+//!   The new loader becomes active and `_SMOOTH_NORMAL` loading works
+//!   normally. To get **zero warnings**, configure `_SMOOTH_NORMAL` on
+//!   `GltfPlugin` yourself (register both `_SMOOTH_NORMAL` and the stripped
+//!   `SMOOTH_NORMAL` lookup key) and mount
+//!   [`AnimeCharacterPlugin::without_gltf_loader_override`](AnimeCharacterPlugin::without_gltf_loader_override())
+//!   (or [`AnimeAssetPlugin::without_gltf_loader_override`](AnimeAssetPlugin::without_gltf_loader_override())
+//!   when adding sub-plugins directly):
+//!
+//!   ```no_run
+//!   use bevy::{gltf::GltfPlugin, prelude::*};
+//!   use bevy_hoyo_npr::{
+//!       AnimeCharacterPlugin, SMOOTH_NORMAL_ATTRIBUTE_NAME, smooth_normal_attribute,
+//!   };
+//!
+//!   App::new()
+//!       .add_plugins(DefaultPlugins.set(
+//!           GltfPlugin::default()
+//!               .add_custom_vertex_attribute(
+//!                   SMOOTH_NORMAL_ATTRIBUTE_NAME,
+//!                   smooth_normal_attribute(),
+//!               )
+//!               // glTF-json strips one leading underscore from custom semantics.
+//!               .add_custom_vertex_attribute("SMOOTH_NORMAL", smooth_normal_attribute()),
+//!       ))
+//!       .add_plugins(AnimeCharacterPlugin::without_gltf_loader_override())
+//!       .run();
+//!   ```
 
 use bevy::app::App;
 

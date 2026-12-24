@@ -327,18 +327,22 @@ struct RenderEyebrowMaskEntities(HashMap<MainEntity, EyebrowMaskInfo>);
 struct RenderEyebrowOverlayEntities(HashMap<MainEntity, EyebrowOverlayInfo>);
 
 /// Complete cached mask queued state; any field change re-bins the entity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct EyebrowMaskQueuedState {
     writes_stencil: bool,
     pipeline: CachedRenderPipelineId,
+    layout: MeshVertexBufferLayoutRef,
     asset_id: UntypedAssetId,
+    slabs: MeshSlabs,
 }
 
 /// Complete cached overlay queued state; any field change re-bins the entity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct EyebrowOverlayQueuedState {
     pipeline: CachedRenderPipelineId,
+    layout: MeshVertexBufferLayoutRef,
     asset_id: UntypedAssetId,
+    slabs: MeshSlabs,
     material_id: Option<UntypedAssetId>,
     base_color_id: Option<AssetId<Image>>,
     double_sided: bool,
@@ -1104,7 +1108,7 @@ fn queue_eyebrow_mask_meshes(
             .or_default();
         let previous_snapshot: Vec<(MainEntity, EyebrowMaskQueuedState)> = previous
             .iter()
-            .map(|(&entity, &state)| (entity, state))
+            .map(|(&entity, state)| (entity, state.clone()))
             .collect();
         for (main_entity, previous_state) in previous_snapshot {
             let current_info = visible_mask_entities
@@ -1162,7 +1166,9 @@ fn queue_eyebrow_mask_meshes(
             let new_state = EyebrowMaskQueuedState {
                 writes_stencil: info.writes_stencil,
                 pipeline: pipeline_id,
+                layout: mesh.layout.clone(),
                 asset_id: mesh_instance.mesh_asset_id().untyped(),
+                slabs,
             };
             if previous.get(&main_entity) == Some(&new_state) {
                 continue;
@@ -1303,7 +1309,9 @@ fn queue_eyebrow_overlay_meshes(
             };
             let new_state = EyebrowOverlayQueuedState {
                 pipeline: pipeline_id,
+                layout: mesh.layout.clone(),
                 asset_id: mesh_instance.mesh_asset_id().untyped(),
+                slabs,
                 material_id: info.material_id.map(|id| id.untyped()),
                 base_color_id: info.base_color_id,
                 double_sided: info.double_sided,

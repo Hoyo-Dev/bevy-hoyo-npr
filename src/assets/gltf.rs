@@ -836,8 +836,10 @@ fn register_smooth_normal_attribute(app: &mut App) {
     // `_SMOOTH_NORMAL` custom attributes. Bevy logs the duplicate-loader warning
     // in `bevy_asset::server::loaders::AssetLoaders::push`; the new loader
     // becomes the active glTF loader and `_SMOOTH_NORMAL` loading remains
-    // intact. Users who want zero warnings can configure
-    // `GltfPlugin::default().add_custom_vertex_attribute(...)` before adding it.
+    // intact. Applications that preconfigure `GltfPlugin` with
+    // `add_custom_vertex_attribute(...)` can opt out of this second
+    // registration through [`AnimeAssetPlugin::without_gltf_loader_override`]
+    // (or the `register_gltf_loader = false` field) for zero warnings.
     app.world()
         .resource::<AssetServer>()
         .register_loader(loader);
@@ -850,8 +852,62 @@ fn register_smooth_normal_attribute(app: &mut App) {
 /// (registered in `finish` so it is the active glTF loader), and under
 /// `feature = "skein"` installs `bevy_skein::SkeinPlugin` with BRP disabled.
 /// Safe to build under `MinimalPlugins` without any asset plugins.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AnimeAssetPlugin;
+///
+/// The bare `AnimeAssetPlugin` value (and `AnimeAssetPlugin::default()`) keeps
+/// the historical behavior: `register_gltf_loader` is `true`, so this plugin
+/// registers a `GltfLoader` override carrying the frozen `_SMOOTH_NORMAL`
+/// custom vertex attributes. Applications that already configure those
+/// attributes on `GltfPlugin::default().add_custom_vertex_attribute(...)`
+/// should add [`AnimeAssetPlugin::without_gltf_loader_override`] (or build a
+/// struct literal with `register_gltf_loader: false`) instead; this skips the
+/// second `AssetServer::register_loader` call and avoids Bevy's duplicate
+/// loader warning while relying on the preconfigured loader. Existing usages
+/// of the bare `AnimeAssetPlugin` value, `AnimeAssetPlugin::default()` and
+/// `is_plugin_added::<AnimeAssetPlugin>()` remain source-compatible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnimeAssetPlugin {
+    /// Whether `finish` registers this crate's `GltfLoader` override carrying
+    /// `_SMOOTH_NORMAL`. Defaults to `true`; set to `false` when the
+    /// application preconfigures the same attributes on Bevy's `GltfPlugin`.
+    pub register_gltf_loader: bool,
+}
+
+/// Source-compatible default value for the historical bare
+/// `AnimeAssetPlugin` plugin expression (`register_gltf_loader = true`).
+#[allow(non_upper_case_globals)]
+pub const AnimeAssetPlugin: AnimeAssetPlugin = AnimeAssetPlugin {
+    register_gltf_loader: true,
+};
+
+impl Default for AnimeAssetPlugin {
+    fn default() -> Self {
+        Self {
+            register_gltf_loader: true,
+        }
+    }
+}
+
+impl AnimeAssetPlugin {
+    /// Returns the plugin with the second glTF loader registration disabled.
+    ///
+    /// Use this when the application already configured
+    /// `GltfPlugin::default().add_custom_vertex_attribute(...)` with
+    /// [`smooth_normal_attribute()`] for both `_SMOOTH_NORMAL` and
+    /// `SMOOTH_NORMAL`; Bevy's own loader then remains the only registered
+    /// glTF loader and no duplicate-loader warning is logged.
+    pub const fn without_gltf_loader_override() -> Self {
+        Self {
+            register_gltf_loader: false,
+        }
+    }
+
+    /// Returns the plugin with [`Self::register_gltf_loader`] set explicitly.
+    pub const fn with_gltf_loader_override(register_gltf_loader: bool) -> Self {
+        Self {
+            register_gltf_loader,
+        }
+    }
+}
 
 impl Plugin for AnimeAssetPlugin {
     fn build(&self, app: &mut App) {
@@ -868,6 +924,165 @@ impl Plugin for AnimeAssetPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        register_smooth_normal_attribute(app);
+        if self.register_gltf_loader {
+            register_smooth_normal_attribute(app);
+        }
+    }
+}
+
+#[cfg(test)]
+mod plugin_registration_tests {
+    use std::sync::{Arc, Mutex};
+
+    use bevy::{
+        app::PluginsState,
+        asset::{AssetPlugin, AssetServer},
+        gltf::GltfPlugin,
+        log::{
+            tracing::{
+                self, Event, Subscriber,
+                field::{Field, Visit},
+            },
+            tracing_subscriber::{
+                layer::{Context, Layer},
+                prelude::*,
+                registry::LookupSpan,
+            },
+        },
+        prelude::*,
+    };
+
+    use super::{AnimeAssetPlugin, SMOOTH_NORMAL_ATTRIBUTE_NAME, smooth_normal_attribute};
+    use crate::AnimeCharacterPlugin;
+
+    #[derive(Clone, Default)]
+    struct DuplicateLoaderCapture(Arc<Mutex<Vec<String>>>);
+
+    struct MessageVisitor(String);
+
+    impl Visit for MessageVisitor {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0.push_str(&format!("{value:?}"));
+            }
+        }
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if field.name() == "message" {
+                self.0.push_str(value);
+            }
+        }
+    }
+
+    impl<S> Layer<S> for DuplicateLoaderCapture
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            let mut visitor = MessageVisitor(String::new());
+            event.record(&mut visitor);
+            if visitor.0.contains("Duplicate AssetLoader") {
+                self.0
+                    .lock()
+                    .expect("duplicate-loader capture mutex")
+                    .push(visitor.0);
+            }
+        }
+    }
+
+    fn preconfigured_gltf_plugin() -> GltfPlugin {
+        GltfPlugin::default()
+            .add_custom_vertex_attribute(SMOOTH_NORMAL_ATTRIBUTE_NAME, smooth_normal_attribute())
+            .add_custom_vertex_attribute("SMOOTH_NORMAL", smooth_normal_attribute())
+    }
+
+    fn finish_headless_app(mut app: App) -> App {
+        while app.plugins_state() == PluginsState::Adding {
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn build_gltf_app(anime_asset_plugin: AnimeAssetPlugin, preconfigure: bool) -> App {
+        let asset_plugin = AssetPlugin {
+            watch_for_changes_override: Some(false),
+            use_asset_processor_override: Some(false),
+            ..AssetPlugin::default()
+        };
+        let gltf = if preconfigure {
+            preconfigured_gltf_plugin()
+        } else {
+            GltfPlugin::default()
+        };
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            asset_plugin,
+            bevy::image::ImagePlugin::default(),
+            gltf,
+            anime_asset_plugin,
+        ));
+        finish_headless_app(app)
+    }
+
+    #[test]
+    fn without_gltf_loader_override_skips_duplicate_registration_without_panicking() {
+        const _: () = assert!(AnimeAssetPlugin.register_gltf_loader);
+        const _: () =
+            assert!(AnimeAssetPlugin::with_gltf_loader_override(true).register_gltf_loader);
+        const _: () =
+            assert!(!AnimeAssetPlugin::without_gltf_loader_override().register_gltf_loader);
+        const _: () =
+            assert!(!AnimeAssetPlugin::with_gltf_loader_override(false).register_gltf_loader);
+        const _: () = assert!(
+            !AnimeAssetPlugin {
+                register_gltf_loader: false
+            }
+            .register_gltf_loader
+        );
+        assert!(AnimeAssetPlugin::default().register_gltf_loader);
+
+        let captured = DuplicateLoaderCapture::default();
+        let subscriber = bevy::log::tracing_subscriber::registry().with(captured.clone());
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let app = build_gltf_app(AnimeAssetPlugin::without_gltf_loader_override(), true);
+        assert!(app.world().contains_resource::<AssetServer>());
+        let warnings = captured.0.lock().expect("duplicate-loader capture mutex");
+        assert!(
+            warnings.is_empty(),
+            "register_gltf_loader = false must not re-register the glTF loader: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn default_anime_asset_plugin_still_registers_loader_override() {
+        let captured = DuplicateLoaderCapture::default();
+        let subscriber = bevy::log::tracing_subscriber::registry().with(captured.clone());
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let _app = build_gltf_app(AnimeAssetPlugin, true);
+        let warnings = captured.0.lock().expect("duplicate-loader capture mutex");
+        assert!(
+            !warnings.is_empty(),
+            "default AnimeAssetPlugin (register_gltf_loader = true) must keep overriding the glTF loader"
+        );
+    }
+
+    #[test]
+    fn anime_character_plugin_without_gltf_loader_override_mounts_asset_plugin() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AnimeCharacterPlugin::without_gltf_loader_override(),
+        ));
+        assert!(app.is_plugin_added::<AnimeAssetPlugin>());
+        assert!(app.is_plugin_added::<AnimeCharacterPlugin>());
+        app.update();
     }
 }

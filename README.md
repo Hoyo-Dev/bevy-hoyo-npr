@@ -269,32 +269,55 @@ architecture and milestones are documented in
 
 ## Known limitations and platform scope
 
-### `GltfLoader` duplicate-registration warning
+### `GltfLoader` duplicate-registration warning and zero-warning setup
 
 Bevy `0.20.1` keeps its `GltfLoader` private inside `GltfPlugin::finish()` and
 exposes no API to mutate or replace an already-registered loader.
-`AnimeAssetPlugin` must register a glTF loader configured with the
-`_SMOOTH_NORMAL` custom vertex attribute (both `_SMOOTH_NORMAL` and the
-stripped `SMOOTH_NORMAL` gltf-json spelling), so adding `AnimeCharacterPlugin`
-after `GltfPlugin` triggers Bevy's duplicate-loader `WARN` in
-`bevy_asset::server::loaders::AssetLoaders::push`. The newly registered loader
-becomes active and `_SMOOTH_NORMAL` loading works normally.
+By default, `AnimeAssetPlugin` (and therefore `AnimeCharacterPlugin`) registers
+a glTF loader configured with the `_SMOOTH_NORMAL` custom vertex attribute
+(both `_SMOOTH_NORMAL` and the stripped `SMOOTH_NORMAL` gltf-json spelling), so
+adding `AnimeCharacterPlugin` after `GltfPlugin` triggers Bevy's duplicate-loader
+`WARN` in `bevy_asset::server::loaders::AssetLoaders::push` and the newly
+registered loader becomes active. `_SMOOTH_NORMAL` loading works normally, but
+the `WARN` is expected with the default configuration.
 
-Users who want zero warnings can configure the custom vertex attribute before
-adding `GltfPlugin`:
+For **zero warnings**, configure the custom vertex attributes on `GltfPlugin`
+yourself and mount the plugin without the loader override:
+
+- Use `AnimeCharacterPlugin::without_gltf_loader_override()` when you use the
+  composition root (`DefaultPlugins + AnimeCharacterPlugin`).
+- Use `AnimeAssetPlugin::without_gltf_loader_override()` when you mount the
+  asset sub-plugin directly.
+- Both also accept `AnimeAssetPlugin { register_gltf_loader: false }` /
+  `AnimeCharacterPlugin { register_gltf_loader: false }`; the bare
+  `AnimeAssetPlugin` / `AnimeCharacterPlugin` values and `::default()` keep
+  `register_gltf_loader = true` for full backward compatibility.
 
 ```rust
 use bevy::{gltf::GltfPlugin, prelude::*};
-use bevy_hoyo_npr::{smooth_normal_attribute, SMOOTH_NORMAL_ATTRIBUTE_NAME};
+use bevy_hoyo_npr::{
+    AnimeCharacterPlugin, SMOOTH_NORMAL_ATTRIBUTE_NAME, smooth_normal_attribute,
+};
 
-App::new().add_plugins(DefaultPlugins.set(
-    GltfPlugin::default()
-        // gltf-json strips one leading underscore from custom semantics, so
-        // register both the glTF spelling and the stripped lookup key.
-        .add_custom_vertex_attribute(SMOOTH_NORMAL_ATTRIBUTE_NAME, smooth_normal_attribute())
-        .add_custom_vertex_attribute("SMOOTH_NORMAL", smooth_normal_attribute()),
-));
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(
+            GltfPlugin::default()
+                .add_custom_vertex_attribute(
+                    SMOOTH_NORMAL_ATTRIBUTE_NAME,
+                    smooth_normal_attribute(),
+                )
+                // gltf-json strips one leading underscore from custom semantics,
+                // so register both the glTF spelling and the stripped lookup key.
+                .add_custom_vertex_attribute("SMOOTH_NORMAL", smooth_normal_attribute()),
+        ))
+        .add_plugins(AnimeCharacterPlugin::without_gltf_loader_override())
+        .run();
+}
 ```
+
+This leaves Bevy's preconfigured `GltfLoader` as the only registered loader, so
+`_SMOOTH_NORMAL` still loads and no duplicate-loader warning is emitted.
 
 ### `AnimeDayNight` scope in ZZZ
 

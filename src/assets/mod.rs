@@ -2,7 +2,7 @@
 //!
 //! `MAT-07` provides the frozen runtime texture diagnostic surface
 //! ([`diagnostics`]); `MAT-02` adds glTF/manifest conversion in
-//! [`gltf`]/[`manifest`] and mounts [`AnimeAssetPlugin`].
+//! [`gltf`]/[`manifest`] and mounts [`AnimeAssetPlugin`](struct@AnimeAssetPlugin).
 
 pub mod diagnostics;
 pub mod gltf;

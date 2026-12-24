@@ -51,9 +51,9 @@ use bevy::{
         render_asset::RenderAssets,
         render_phase::{
             AddRenderCommand, BinnedPhaseItem, BinnedRenderPhasePlugin, BinnedRenderPhaseType,
-            CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, PhaseItem,
-            PhaseItemBatchSetKey, PhaseItemExtraIndex, RenderCommand, RenderCommandResult,
-            SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
+            CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, InputUniformIndex,
+            PhaseItem, PhaseItemBatchSetKey, PhaseItemExtraIndex, RenderCommand,
+            RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
             AsBindGroup, BindGroup, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
@@ -196,11 +196,30 @@ struct OutlineExtractInfo {
 #[derive(Resource, Default, Deref, DerefMut)]
 struct RenderOutlineEntities(HashMap<MainEntity, OutlineExtractInfo>);
 
-/// Tracks which main entities are currently binned per view together with the
-/// snapshot they were queued with so visibility, settings or preset changes
-/// remove/re-add stale bins cleanly.
+/// Full queued state for one outline entity in a view.
+///
+/// The mesh vertex layout is part of the identity on purpose: runtime
+/// `_SMOOTH_NORMAL` generation changes the interleaved vertex stride (for
+/// example `24 -> 40` bytes), which changes both the specialized pipeline and
+/// the mesh allocator slabs. Storing only [`OutlineExtractInfo`] would skip
+/// re-queuing and leave the previous pipeline/slab/bindings in the binned phase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OutlineQueuedState {
+    info: OutlineExtractInfo,
+    pipeline: CachedRenderPipelineId,
+    layout: MeshVertexBufferLayoutRef,
+    asset_id: UntypedAssetId,
+    slabs: MeshSlabs,
+    material_bind_group_index: Option<u32>,
+    uniform_index: InputUniformIndex,
+    batchable: bool,
+}
+
+/// Tracks what is currently binned per view together with the full queued
+/// state so visibility, settings, preset, material, mesh asset or vertex layout
+/// changes remove/re-add stale bins cleanly.
 #[derive(Resource, Default, Deref, DerefMut)]
-struct QueuedOutlineEntities(HashMap<RetainedViewEntity, HashMap<MainEntity, OutlineExtractInfo>>);
+struct QueuedOutlineEntities(HashMap<RetainedViewEntity, HashMap<MainEntity, OutlineQueuedState>>);
 
 /// Render resource wrapping the reused [`MeshPipeline`] and outline shader.
 #[derive(Resource, Clone)]
@@ -682,7 +701,7 @@ fn queue_anime_outline_meshes(
             .or_default();
         let previous_snapshot: Vec<(MainEntity, OutlineExtractInfo)> = previous
             .iter()
-            .map(|(&entity, &info)| (entity, info))
+            .map(|(&entity, state)| (entity, state.info))
             .collect();
         for (main_entity, previous_info) in previous_snapshot {
             let current = visible_outline_entities
@@ -696,67 +715,73 @@ fn queue_anime_outline_meshes(
         }
 
         for (render_entity, main_entity, info) in visible_outline_entities {
-            if previous.get(&main_entity) == Some(&info) {
+            let new_state = (|| -> Option<OutlineQueuedState> {
+                let material_instance = render_material_instances.instances.get(&main_entity)?;
+                let material = render_materials.get(material_instance.asset_id)?;
+                let mesh_instance = render_mesh_instances.render_mesh_queue_data(main_entity)?;
+                let mesh = render_meshes.get(mesh_instance.mesh_asset_id())?;
+                let slabs = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id())?;
+
+                let mesh_key = *view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
+                let pipeline_key = AnimeOutlineKey {
+                    mesh_key,
+                    preset: info.preset,
+                };
+
+                let pipeline_id = match pipelines.specialize(
+                    &pipeline_cache,
+                    &outline_pipeline,
+                    pipeline_key,
+                    &mesh.layout,
+                ) {
+                    Ok(pipeline_id) => pipeline_id,
+                    Err(err) => {
+                        error!("anime outline pipeline specialization failed: {err}");
+                        return None;
+                    }
+                };
+
+                Some(OutlineQueuedState {
+                    info,
+                    pipeline: pipeline_id,
+                    layout: mesh.layout.clone(),
+                    asset_id: mesh_instance.mesh_asset_id().untyped(),
+                    slabs,
+                    material_bind_group_index: Some(material.binding.group.0),
+                    uniform_index: mesh_instance.current_uniform_index,
+                    batchable: mesh_instance.should_batch(),
+                })
+            })();
+
+            let Some(new_state) = new_state else {
+                if previous.remove(&main_entity).is_some() {
+                    phase.remove(main_entity);
+                }
+                continue;
+            };
+            if previous.get(&main_entity) == Some(&new_state) {
                 continue;
             }
-
-            let Some(material_instance) = render_material_instances.instances.get(&main_entity)
-            else {
-                continue;
-            };
-            let Some(material) = render_materials.get(material_instance.asset_id) else {
-                continue;
-            };
-            let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity)
-            else {
-                continue;
-            };
-            let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id()) else {
-                continue;
-            };
-            let Some(slabs) = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id()) else {
-                continue;
-            };
-
-            let mesh_key = *view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
-            let pipeline_key = AnimeOutlineKey {
-                mesh_key,
-                preset: info.preset,
-            };
-            let settings_key = info.settings;
-
-            let pipeline_id = match pipelines.specialize(
-                &pipeline_cache,
-                &outline_pipeline,
-                pipeline_key,
-                &mesh.layout,
-            ) {
-                Ok(pipeline_id) => pipeline_id,
-                Err(err) => {
-                    error!("anime outline pipeline specialization failed: {err}");
-                    continue;
-                }
-            };
+            if previous.contains_key(&main_entity) {
+                phase.remove(main_entity);
+            }
 
             phase.add(
                 AnimeOutlineBatchSetKey {
-                    pipeline: pipeline_id,
+                    pipeline: new_state.pipeline,
                     draw_function,
-                    slabs,
-                    material_bind_group_index: Some(material.binding.group.0),
-                    outline_settings: settings_key,
+                    slabs: new_state.slabs,
+                    material_bind_group_index: new_state.material_bind_group_index,
+                    outline_settings: new_state.info.settings,
                 },
                 AnimeOutlineBinKey {
-                    asset_id: mesh_instance.mesh_asset_id().untyped(),
+                    asset_id: new_state.asset_id,
                 },
                 (render_entity, main_entity),
-                mesh_instance.current_uniform_index,
-                BinnedRenderPhaseType::mesh(
-                    mesh_instance.should_batch(),
-                    &gpu_preprocessing_support,
-                ),
+                new_state.uniform_index,
+                BinnedRenderPhaseType::mesh(new_state.batchable, &gpu_preprocessing_support),
             );
-            previous.insert(main_entity, info);
+            previous.insert(main_entity, new_state);
         }
     }
 
@@ -864,6 +889,37 @@ pub(crate) fn build_anime_outline_phase(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::smooth_normals::apply_smooth_normals;
+    use bevy::{
+        asset::RenderAssetUsages,
+        mesh::{Mesh, PrimitiveTopology},
+        render::mesh::MeshVertexBufferLayouts,
+    };
+
+    #[test]
+    fn smooth_normal_insertion_changes_outline_relevant_vertex_layout() {
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32, 0.0, 0.0]]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 0.0, 1.0]]);
+
+        let mut layouts = MeshVertexBufferLayouts::default();
+        let before = mesh.get_mesh_vertex_buffer_layout(&mut layouts);
+        assert_eq!(before.0.layout().array_stride, 24);
+        assert!(!before.0.contains(smooth_normal_attribute()));
+
+        let result = apply_smooth_normals(&mut mesh, "tests/outline_layout", None);
+        assert!(result.generated);
+        let after = mesh.get_mesh_vertex_buffer_layout(&mut layouts);
+        assert_eq!(after.0.layout().array_stride, 40);
+        assert!(after.0.contains(smooth_normal_attribute()));
+        assert_ne!(
+            before, after,
+            "inserting _SMOOTH_NORMAL must produce a distinct mesh layout identity"
+        );
+    }
 
     #[test]
     fn outline_settings_palette_packs_into_uniform_payload() {

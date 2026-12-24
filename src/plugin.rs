@@ -71,8 +71,60 @@ pub(crate) fn register_anime_types(app: &mut App) {
 }
 
 /// Main plugin for the unified Genshin Classic / ZZZ Hybrid PBR NPR character renderer.
-#[derive(Default)]
-pub struct AnimeCharacterPlugin;
+///
+/// The bare `AnimeCharacterPlugin` value (and `AnimeCharacterPlugin::default()`)
+/// keeps the historical behavior: the composed [`AnimeAssetPlugin`](struct@AnimeAssetPlugin) registers
+/// its own `GltfLoader` override carrying `_SMOOTH_NORMAL`
+/// (`register_gltf_loader = true`). Applications that preconfigure
+/// `GltfPlugin::default().add_custom_vertex_attribute(...)` with
+/// [`crate::smooth_normal_attribute()`] should add
+/// [`AnimeCharacterPlugin::without_gltf_loader_override`] (or a struct literal
+/// with `register_gltf_loader: false`) so the child asset plugin does not
+/// register a second glTF loader and Bevy logs no duplicate-loader warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnimeCharacterPlugin {
+    /// Whether the composed [`AnimeAssetPlugin`](struct@AnimeAssetPlugin) registers its own glTF loader
+    /// override. Defaults to `true`; set to `false` when the application
+    /// already configured the `_SMOOTH_NORMAL` custom vertex attributes on
+    /// `GltfPlugin`.
+    pub register_gltf_loader: bool,
+}
+
+/// Source-compatible default value for the historical bare
+/// `AnimeCharacterPlugin` plugin expression (`register_gltf_loader = true`).
+#[allow(non_upper_case_globals)]
+pub const AnimeCharacterPlugin: AnimeCharacterPlugin = AnimeCharacterPlugin {
+    register_gltf_loader: true,
+};
+
+impl Default for AnimeCharacterPlugin {
+    fn default() -> Self {
+        Self {
+            register_gltf_loader: true,
+        }
+    }
+}
+
+impl AnimeCharacterPlugin {
+    /// Returns the composition root with glTF loader overriding disabled.
+    ///
+    /// The composed [`AnimeAssetPlugin`](struct@AnimeAssetPlugin) still registers diagnostics, Reflect
+    /// types and optional `skein` support, but leaves the preconfigured
+    /// `GltfPlugin` loader in place for zero duplicate-loader warnings.
+    pub const fn without_gltf_loader_override() -> Self {
+        Self {
+            register_gltf_loader: false,
+        }
+    }
+
+    /// Returns the composition root with [`Self::register_gltf_loader`] set
+    /// explicitly for the composed [`AnimeAssetPlugin`](struct@AnimeAssetPlugin).
+    pub const fn with_gltf_loader_override(register_gltf_loader: bool) -> Self {
+        Self {
+            register_gltf_loader,
+        }
+    }
+}
 
 impl Plugin for AnimeCharacterPlugin {
     fn build(&self, app: &mut App) {
@@ -88,7 +140,9 @@ impl Plugin for AnimeCharacterPlugin {
         // Material/outline/face plugins skip render-only setup in headless
         // apps without an `AssetServer` (e.g. `MinimalPlugins` smoke tests).
         if !app.is_plugin_added::<AnimeAssetPlugin>() {
-            app.add_plugins(AnimeAssetPlugin);
+            app.add_plugins(AnimeAssetPlugin {
+                register_gltf_loader: self.register_gltf_loader,
+            });
         }
         if !app.is_plugin_added::<AnimeRigSyncPlugin>() {
             app.add_plugins(AnimeRigSyncPlugin);

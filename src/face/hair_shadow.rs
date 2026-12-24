@@ -60,8 +60,9 @@ use bevy::{
         render_asset::RenderAssets,
         render_phase::{
             AddRenderCommand, BinnedPhaseItem, BinnedRenderPhasePlugin, BinnedRenderPhaseType,
-            CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, PhaseItem,
-            PhaseItemBatchSetKey, PhaseItemExtraIndex, SetItemPipeline, ViewBinnedRenderPhases,
+            CachedRenderPipelinePhaseItem, DrawFunctionId, DrawFunctions, InputUniformIndex,
+            PhaseItem, PhaseItemBatchSetKey, PhaseItemExtraIndex, SetItemPipeline,
+            ViewBinnedRenderPhases,
         },
         render_resource::{
             AddressMode, BlendComponent, BlendFactor, BlendOperation, BlendState,
@@ -422,11 +423,24 @@ struct RenderHairMaskEntities(MainEntityHashSet);
 #[derive(Resource, Default, Deref, DerefMut)]
 struct RenderHairShadowProxyEntities(MainEntityHashSet);
 
-#[derive(Resource, Default, Deref, DerefMut)]
-struct QueuedHairMaskEntities(HashMap<RetainedViewEntity, MainEntityHashSet>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HairShadowQueuedState {
+    pipeline: CachedRenderPipelineId,
+    layout: MeshVertexBufferLayoutRef,
+    asset_id: UntypedAssetId,
+    slabs: MeshSlabs,
+    uniform_index: InputUniformIndex,
+}
 
 #[derive(Resource, Default, Deref, DerefMut)]
-struct QueuedHairShadowProxyEntities(HashMap<RetainedViewEntity, MainEntityHashSet>);
+struct QueuedHairMaskEntities(
+    HashMap<RetainedViewEntity, HashMap<MainEntity, HairShadowQueuedState>>,
+);
+
+#[derive(Resource, Default, Deref, DerefMut)]
+struct QueuedHairShadowProxyEntities(
+    HashMap<RetainedViewEntity, HashMap<MainEntity, HairShadowQueuedState>>,
+);
 
 struct HairMaskTarget {
     size: UVec2,
@@ -869,7 +883,7 @@ fn queue_hair_mask_meshes(
             if let Some(phase) = mask_phases.get_mut(&retained_view)
                 && let Some(previous) = queued_entities.remove(&retained_view)
             {
-                for main_entity in previous {
+                for (main_entity, _) in previous {
                     phase.remove(main_entity);
                 }
             }
@@ -899,7 +913,7 @@ fn queue_hair_mask_meshes(
             .collect();
 
         let previous = queued_entities.entry(retained_view).or_default();
-        let previous_snapshot: Vec<MainEntity> = previous.iter().copied().collect();
+        let previous_snapshot: Vec<MainEntity> = previous.keys().copied().collect();
         for main_entity in previous_snapshot {
             if !visible_mask_entities
                 .iter()
@@ -911,46 +925,57 @@ fn queue_hair_mask_meshes(
         }
 
         for (render_entity, main_entity) in visible_mask_entities {
-            if previous.contains(&main_entity) {
+            let new_state = (|| -> Option<HairShadowQueuedState> {
+                let mesh_instance = render_mesh_instances.render_mesh_queue_data(main_entity)?;
+                let mesh = render_meshes.get(mesh_instance.mesh_asset_id())?;
+                let slabs = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id())?;
+                let mesh_key = *view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
+                let pipeline_id = match pipelines.specialize(
+                    &pipeline_cache,
+                    &hair_mask_pipeline,
+                    HairMaskKey { mesh_key },
+                    &mesh.layout,
+                ) {
+                    Ok(pipeline_id) => pipeline_id,
+                    Err(err) => {
+                        error!("hair mask pipeline specialization failed: {err}");
+                        return None;
+                    }
+                };
+                Some(HairShadowQueuedState {
+                    pipeline: pipeline_id,
+                    layout: mesh.layout.clone(),
+                    asset_id: mesh_instance.mesh_asset_id().untyped(),
+                    slabs,
+                    uniform_index: mesh_instance.current_uniform_index,
+                })
+            })();
+            let Some(new_state) = new_state else {
+                if previous.remove(&main_entity).is_some() {
+                    phase.remove(main_entity);
+                }
+                continue;
+            };
+            if previous.get(&main_entity) == Some(&new_state) {
                 continue;
             }
-            let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity)
-            else {
-                continue;
-            };
-            let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id()) else {
-                continue;
-            };
-            let Some(slabs) = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id()) else {
-                continue;
-            };
-            let mesh_key = *view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
-            let pipeline_id = match pipelines.specialize(
-                &pipeline_cache,
-                &hair_mask_pipeline,
-                HairMaskKey { mesh_key },
-                &mesh.layout,
-            ) {
-                Ok(pipeline_id) => pipeline_id,
-                Err(err) => {
-                    error!("hair mask pipeline specialization failed: {err}");
-                    continue;
-                }
-            };
+            if previous.contains_key(&main_entity) {
+                phase.remove(main_entity);
+            }
             phase.add(
                 HairShadowBatchSetKey {
-                    pipeline: pipeline_id,
+                    pipeline: new_state.pipeline,
                     draw_function,
-                    slabs,
+                    slabs: new_state.slabs,
                 },
                 HairMaskBinKey {
-                    asset_id: mesh_instance.mesh_asset_id().untyped(),
+                    asset_id: new_state.asset_id,
                 },
                 (render_entity, main_entity),
-                mesh_instance.current_uniform_index,
+                new_state.uniform_index,
                 BinnedRenderPhaseType::mesh(false, &gpu_preprocessing_support),
             );
-            previous.insert(main_entity);
+            previous.insert(main_entity, new_state);
         }
     }
     let live_views: Vec<RetainedViewEntity> = views
@@ -988,7 +1013,7 @@ fn queue_hair_shadow_proxy_meshes(
             if let Some(phase) = proxy_phases.get_mut(&retained_view)
                 && let Some(previous) = queued_entities.remove(&retained_view)
             {
-                for main_entity in previous {
+                for (main_entity, _) in previous {
                     phase.remove(main_entity);
                 }
             }
@@ -1018,7 +1043,7 @@ fn queue_hair_shadow_proxy_meshes(
             .collect();
 
         let previous = queued_entities.entry(retained_view).or_default();
-        let previous_snapshot: Vec<MainEntity> = previous.iter().copied().collect();
+        let previous_snapshot: Vec<MainEntity> = previous.keys().copied().collect();
         for main_entity in previous_snapshot {
             if !visible_proxy_entities
                 .iter()
@@ -1030,46 +1055,57 @@ fn queue_hair_shadow_proxy_meshes(
         }
 
         for (render_entity, main_entity) in visible_proxy_entities {
-            if previous.contains(&main_entity) {
+            let new_state = (|| -> Option<HairShadowQueuedState> {
+                let mesh_instance = render_mesh_instances.render_mesh_queue_data(main_entity)?;
+                let mesh = render_meshes.get(mesh_instance.mesh_asset_id())?;
+                let slabs = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id())?;
+                let mesh_key = *view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
+                let pipeline_id = match pipelines.specialize(
+                    &pipeline_cache,
+                    &proxy_pipeline,
+                    HairShadowProxyKey { mesh_key },
+                    &mesh.layout,
+                ) {
+                    Ok(pipeline_id) => pipeline_id,
+                    Err(err) => {
+                        error!("hair shadow proxy pipeline specialization failed: {err}");
+                        return None;
+                    }
+                };
+                Some(HairShadowQueuedState {
+                    pipeline: pipeline_id,
+                    layout: mesh.layout.clone(),
+                    asset_id: mesh_instance.mesh_asset_id().untyped(),
+                    slabs,
+                    uniform_index: mesh_instance.current_uniform_index,
+                })
+            })();
+            let Some(new_state) = new_state else {
+                if previous.remove(&main_entity).is_some() {
+                    phase.remove(main_entity);
+                }
+                continue;
+            };
+            if previous.get(&main_entity) == Some(&new_state) {
                 continue;
             }
-            let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity)
-            else {
-                continue;
-            };
-            let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id()) else {
-                continue;
-            };
-            let Some(slabs) = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id()) else {
-                continue;
-            };
-            let mesh_key = *view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
-            let pipeline_id = match pipelines.specialize(
-                &pipeline_cache,
-                &proxy_pipeline,
-                HairShadowProxyKey { mesh_key },
-                &mesh.layout,
-            ) {
-                Ok(pipeline_id) => pipeline_id,
-                Err(err) => {
-                    error!("hair shadow proxy pipeline specialization failed: {err}");
-                    continue;
-                }
-            };
+            if previous.contains_key(&main_entity) {
+                phase.remove(main_entity);
+            }
             phase.add(
                 HairShadowBatchSetKey {
-                    pipeline: pipeline_id,
+                    pipeline: new_state.pipeline,
                     draw_function,
-                    slabs,
+                    slabs: new_state.slabs,
                 },
                 HairShadowProxyBinKey {
-                    asset_id: mesh_instance.mesh_asset_id().untyped(),
+                    asset_id: new_state.asset_id,
                 },
                 (render_entity, main_entity),
-                mesh_instance.current_uniform_index,
+                new_state.uniform_index,
                 BinnedRenderPhaseType::mesh(false, &gpu_preprocessing_support),
             );
-            previous.insert(main_entity);
+            previous.insert(main_entity, new_state);
         }
     }
     let live_views: Vec<RetainedViewEntity> = views
