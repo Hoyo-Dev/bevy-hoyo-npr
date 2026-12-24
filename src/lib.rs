@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 //! `bevy_hoyo_npr` — unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR
-//! character rendering plugin for **Bevy 0.20** (pinned to `=0.20.1`).
+//! character rendering plugin for **Bevy 0.20** (`bevy = "0.20.1"`, caret
+//! `>=0.20.1, <0.21`; `0.20.1` is the minimum verified version).
 //!
 //! The crate ships two shading presets on one shared pipeline:
 //! [`AnimePreset::GenshinClassic`] (stylized ILM/Ramp shading, face SDF

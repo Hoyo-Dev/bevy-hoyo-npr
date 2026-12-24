@@ -1,6 +1,6 @@
 # bevy_hoyo_npr
 
-Unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR character rendering plugin for **Bevy 0.20** (pinned to `=0.20.1`).
+Unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR character rendering plugin for **Bevy 0.20** (`bevy = "0.20.1"`, caret `>=0.20.1, <0.21`; `0.20.1` is the minimum verified version).
 
 Milestones **M0–M4** are all implemented:
 
@@ -43,7 +43,7 @@ with detailed conventions in
 
 ### 1. Add the dependency
 
-The crate targets **Bevy `=0.20.1`** and Rust **1.97.1+** (edition 2024).
+The crate targets **Bevy `0.20.1`** (caret `>=0.20.1, <0.21`; `0.20.1` is the minimum verified version) and Rust **1.97.1+** (edition 2024).
 
 From crates.io:
 

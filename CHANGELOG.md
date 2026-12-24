@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - Unreleased
 
 Initial release of the unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR
-character rendering plugin for Bevy 0.20 (pinned to `=0.20.1`). The release
+character rendering plugin for Bevy 0.20 (`bevy = "0.20.1"`, caret
+`>=0.20.1, <0.21`; `0.20.1` is the minimum verified version). The release
 date is intentionally left as `Unreleased` until the release tag is cut.
 
 ### Added
