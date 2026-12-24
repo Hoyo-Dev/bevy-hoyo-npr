@@ -9,7 +9,7 @@
 ### 1.1 版本、工具链与依赖树
 
 - [ ] 根 `Cargo.toml` 的 `bevy` 为 `bevy = "0.20.1"`（caret `>=0.20.1, <0.21`，`0.20.1` 为最低验证版本；dev-dependencies 同步），`rust-version = "1.97.1"`，`edition = "2024"`，`license = "MIT OR Apache-2.0"`。
-- [ ] 根与 `crates/hoyo-npr-tools/Cargo.toml` 的发布元数据齐全：`readme`、`repository`、`homepage`、`documentation`、`keywords`、`categories`（均为 crates.io 合法分类）、`[package.metadata.docs.rs]`（`all-features = true`；根另含 `rustdoc-args = ["--cfg", "docsrs"]`）。
+- [ ] 根与 `crates/hoyo-npr-tools/Cargo.toml` 的发布元数据齐全：`readme`、`repository`、`documentation`、`keywords`（`homepage` 与 `repository` 相同，按 Cargo 约定省略以免 `cargo::redundant_homepage` 警告）、`categories`（均为 crates.io 合法分类）、`[package.metadata.docs.rs]`（`all-features = true`；根另含 `rustdoc-args = ["--cfg", "docsrs"]`）。
 - [ ] 可选依赖 `bevy_skein = "0.7.0"`、`bevy-inspector-egui = "0.38.0"` 均为合法 caret 版本，无 path/git 依赖。
 - [ ] 根 `Cargo.toml` 的 `bevy` 依赖保持 `default-features = false`，仅启用 `std`、`async_executor`、`bevy_log`、`bevy_asset`、`bevy_pbr`、`bevy_gltf`。
 - [ ] 根 features 仅 `default = []`、`skein`、`dev`。
@@ -218,5 +218,5 @@ jobs:
 - `cargo check --workspace`：退出码 `0`，`bevy = "0.20.1"`（caret `>=0.20.1, <0.21`）解析到 `0.20.1`，`Cargo.lock` 无变化。
 - `cargo package --list -p bevy_hoyo_npr --allow-dirty`：51 个文件，含全部 11 个 `.wesl`、`README.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`assets/templates/`；无 `refs/`、`tests/`、`docs/`、`tools/`、`scripts/`、`examples/`、`assets/fixtures/`、`crates/`、`*.blend`、`*.glb`。`.crate` 约 966.1 KiB（压缩后约 220.4 KiB）。
 - `cargo package --list -p hoyo-npr-tools --allow-dirty`：11 个文件，含 `LICENSE-MIT`、`LICENSE-APACHE`、`README.md`、`src/{lib,main,sdf,texture}.rs`；`.crate` 约 204.9 KiB（压缩后约 46.0 KiB）。
-- 两个包在 `cargo package --no-verify` 时均出现 `package.homepage` 与 `package.repository` 相同的 `cargo::redundant_homepage` 警告（仅为提示，不影响打包）；按发布元数据要求保留两者。
+- 两个包现已省略与 `repository` 相同的 `homepage` 字段，`cargo package --list` 不再出现 `cargo::redundant_homepage` 警告。
 - 未在本波执行：真实 `cargo publish`、`git tag`、GitHub Release、推送 `main`、全量 `-Gpu` 门禁（留待 Wave 2 串行执行）；外部消费者冒烟与 `cargo publish --dry-run` 列入第 1.5 节发布前检查项，尚未在本记录中声称通过。

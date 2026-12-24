@@ -7,7 +7,6 @@ license = "MIT OR Apache-2.0"
 description = "Offline asset tooling for bevy_hoyo_npr (SDF threshold maps, texture validation and packing)"
 readme = "README.md"
 repository = "https://github.com/Hoyo-Dev/bevy-hoyo-npr"
-homepage = "https://github.com/Hoyo-Dev/bevy-hoyo-npr"
 documentation = "https://docs.rs/hoyo-npr-tools"
 keywords = ["bevy", "npr", "gltf", "sdf", "cli"]
 categories = ["command-line-utilities", "development-tools", "graphics"]

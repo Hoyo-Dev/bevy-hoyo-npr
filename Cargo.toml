@@ -7,7 +7,6 @@ license = "MIT OR Apache-2.0"
 description = "Unified Genshin Classic / ZZZ Hybrid PBR NPR character rendering plugin for Bevy 0.20"
 readme = "README.md"
 repository = "https://github.com/Hoyo-Dev/bevy-hoyo-npr"
-homepage = "https://github.com/Hoyo-Dev/bevy-hoyo-npr"
 documentation = "https://docs.rs/bevy_hoyo_npr"
 keywords = ["bevy", "npr", "anime", "toon", "shader"]
 categories = ["game-development", "rendering", "graphics"]
