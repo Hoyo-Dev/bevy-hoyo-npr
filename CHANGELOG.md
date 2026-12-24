@@ -5,12 +5,11 @@ All notable changes to `bevy_hoyo_npr` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-24
 
 Initial release of the unified **Genshin Classic** / **ZZZ Hybrid PBR** NPR
 character rendering plugin for Bevy 0.20 (`bevy = "0.20.1"`, caret
-`>=0.20.1, <0.21`; `0.20.1` is the minimum verified version). The release
-date is intentionally left as `Unreleased` until the release tag is cut.
+`>=0.20.1, <0.21`; `0.20.1` is the minimum verified version).
 
 ### Added
 
