@@ -24,20 +24,131 @@ Milestones **M0–M4** are all implemented:
   Blender smooth-normal bake script, `skein` extras and the Look-Dev panel.
 
 The frozen architecture and asset contracts live in
-[`docs/architecture.md`](docs/architecture.md) and
-[`docs/asset_spec.md`](docs/asset_spec.md); design background and roadmap are
-in [`docs/plan.md`](docs/plan.md). Release readiness, CI GPU runner options and
-known limitations are tracked in
-[`docs/release_checklist.md`](docs/release_checklist.md).
+[`docs/architecture.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/architecture.md)
+and
+[`docs/asset_spec.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/asset_spec.md);
+design background and roadmap are in
+[`docs/plan.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/plan.md).
+Release readiness, CI GPU runner options and known limitations are tracked in
+[`docs/release_checklist.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/release_checklist.md).
+See [`CHANGELOG.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/CHANGELOG.md)
+for release notes.
 
-Contributor and agent rules live in [`AGENTS.md`](AGENTS.md), with detailed
-conventions in [`docs/agents/`](docs/agents/).
+Contributor and agent rules live in
+[`AGENTS.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/AGENTS.md),
+with detailed conventions in
+[`docs/agents/`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/agents/).
+
+## Quick Start
+
+### 1. Add the dependency
+
+The crate targets **Bevy `=0.20.1`** and Rust **1.97.1+** (edition 2024).
+
+From crates.io:
+
+```toml
+[dependencies]
+bevy = "0.20.1"
+bevy_hoyo_npr = "0.1"
+```
+
+Or pinned to a git tag while a crates.io release is not yet published:
+
+```toml
+[dependencies]
+bevy = "0.20.1"
+bevy_hoyo_npr = { git = "https://github.com/Hoyo-Dev/bevy-hoyo-npr", tag = "v0.1.0" }
+```
+
+Optional features:
+
+```toml
+# glTF `extras.skein` / `BEVY_skein` component injection
+bevy_hoyo_npr = { version = "0.1", features = ["skein"] }
+# Look-Dev inspector panel
+bevy_hoyo_npr = { version = "0.1", features = ["dev"] }
+```
+
+The library itself keeps Bevy's default features off (only `std`,
+`async_executor`, `bevy_log`, `bevy_asset`, `bevy_pbr`, `bevy_gltf`); your
+application enables the Bevy features it needs, normally via `DefaultPlugins`.
+`default` is empty, `skein` enables `dep:bevy_skein`, and `dev` enables
+`dep:bevy-inspector-egui`.
+
+### 2. Minimal application
+
+`DefaultPlugins + AnimeCharacterPlugin` is the composition root. Attach
+`AnimeCameraPreset` to the `Camera3d` and follow the camera contract
+(`Msaa::Off`, `Tonemapping::Linear`, `DepthPrepass`, `NormalPrepass`); the
+camera preset enforces and diagnoses that convention. `AnimePostProcessPlugin`
+is mounted separately when you use LogC LUT grading (`logc_lut = Some(handle)`).
+
+```rust,no_run
+use bevy::{
+    core_pipeline::{
+        prepass::{DepthPrepass, NormalPrepass},
+        tonemapping::Tonemapping,
+    },
+    prelude::*,
+};
+use bevy_hoyo_npr::{AnimeCameraPreset, AnimeCharacterPlugin};
+
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, AnimeCharacterPlugin))
+        .add_systems(Startup, setup)
+        .run();
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        Msaa::Off,
+        Tonemapping::Linear,
+        DepthPrepass,
+        NormalPrepass,
+        AnimeCameraPreset::default(),
+        Transform::from_xyz(0.0, 1.1, 5.0)
+            .looking_at(Vec3::new(0.0, 1.1, 0.0), Vec3::Y),
+    ));
+    commands.spawn((
+        DirectionalLight::default(),
+        Transform::from_xyz(1.0, 2.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+```
+
+### 3. Loading glTF / manifest characters
+
+The crate does not replace Bevy's glTF scene loader; it converts glTF/manifest
+material descriptions into `AnimeCharacterMaterial` assets:
+
+- `GoldenManifest::parse` / `GoldenManifest::from_path` parses the manifest
+  material table and slot references.
+- `parse_gltf_document` reads glTF materials, `extras.hoyo_npr`, `doubleSided`,
+  `alphaMode` / `alphaCutoff` and validation diagnostics.
+- `convert_gltf_materials(&gltf, Some(&manifest), asset, resolve)` resolves
+  each `SlotAssetRef` to a `Handle<Image>` through your `AssetServer` (and
+  assembles the MatCap `Texture2DArray`), returning `ConvertedMaterial`
+  entries keyed by `source_material`. Priority is **manifest > glTF
+  `extras.hoyo_npr`**; missing required slots are reported as diagnostics.
+- Spawn Bevy glTF scene entities, then assign the converted materials to the
+  matching meshes (`MeshMaterial3d<AnimeCharacterMaterial>`), and add
+  `AnimeOutline` / `AnimeOutlineSettings`, `AnimeHairPart`,
+  `AnimeEyebrowOverlay`, `HeadDirectionTracker` and `AnimeHeadBoneTag` as
+  appropriate. See `examples/dual_preset.rs` and
+  `tests/common/offscreen.rs` in the repository for a complete headless
+  conversion and scene assembly.
+
+The Golden fixture is a synthetic test asset; no HoYoverse assets are
+distributed with this crate.
 
 ## Requirements
 
 - Rust toolchain **1.97.1+** (Bevy 0.20.1 MSRV; current local stable works)
 - Git
-- For GPU/offscreen tests: a wgpu-compatible GPU backend (D3D12/Vulkan on
+- For GPU/offscreen tests: a wgpu-compatible GPU backend (Vulkan/D3D12 on
   Windows)
 - Blender 5.2 is only needed for the optional offline smooth-normal bake
   scripts, not for library/CLI tests
@@ -47,10 +158,170 @@ conventions in [`docs/agents/`](docs/agents/).
 - `AnimePreset::GenshinClassic` — stylized ILM/Ramp shading, hard-edge
   highlights, face SDF shadows and ID-based outline colors.
 - `AnimePreset::ZzzHybridPbr` — hybrid stylized PBR with packed Mix textures,
-  MatCap array, stylized GGX/hair highlights and HSV outline shading.
+  MatCap array, stylized GGX/hair highlights, tangent-space normal perturbation
+  and HSV outline shading.
 
 Both presets share the core plugin and WESL/multi-pass infrastructure; the full
-architecture and milestones are documented in [`docs/plan.md`](docs/plan.md).
+architecture and milestones are documented in
+[`docs/plan.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/plan.md).
+
+## Material, face and outline API
+
+### Double-sided materials
+
+- `AnimeCharacterMaterial.double_sided: bool` (default `false`) or the builder
+  `AnimeCharacterMaterial::with_double_sided(bool)`.
+- `true` sets the `DOUBLE_SIDED` pipeline key bit, disables back-face culling
+  (`cull_mode = None`) and flips the world normal on back faces
+  (`@builtin(front_facing)`); `false` keeps the single-sided baseline.
+- glTF conversion copies `materials[*].doubleSided` into the converted
+  material. The eyebrow overlay inherits the material flag in addition to its
+  own `double_sided` setting.
+
+### Outline palette and fixed outline color
+
+- `AnimeCharacterMaterial.outline_palette: Option<[[f32; 3]; 5]>` is a
+  per-material five-zone Genshin outline palette in **Linear RGB**; `None`
+  keeps the built-in `GENSHIN_OUTLINE_PALETTE`.
+- Builder helpers:
+  - `with_outline_palette(Option<[[f32; 3]; 5]>)` — Linear RGB, passed through.
+  - `with_outline_color(linear_rgb)` — fixed Linear RGB color for both presets
+    (in `ZzzHybridPbr` this bypasses the dynamic HSV darkening).
+  - `with_outline_palette_srgb(palette)` — decodes sRGB swatches to Linear on
+    the CPU at construction time.
+  - `with_outline_palette_srgb_scaled(palette, darken)` — sRGB decode then
+    multiply by `darken` (e.g. `0.72` to approximate Blender outline darkening).
+  - Standalone helpers: `srgb_to_linear_channel`, `srgb_to_linear_rgb`,
+    `outline_palette_darken`.
+- Conversion happens once at construction; there are no extra uniforms or
+  bindings, and the shader writes the stored Linear palette directly.
+
+### Hair shininess and face shadow tints
+
+- `AnimeMaterialConfig.hair_shininess` (default `16.0`) controls the analytic
+  hair highlight width; values `<= 0.0` or non-finite fall back to `16.0`, and
+  values below `1.0` clamp to `1.0` in the highlight formula. `5.4` reproduces
+  the wide soft Blender `SP Shininess` band. Overall strength remains
+  `specular_color * specular_intensity * LightMap.r`; `HairSpec.R/G/B` are
+  independent lobe masks (`R` neutral `1.0`, `G` neutral `0.5`, `B` neutral
+  `0.5`).
+- `AnimeMaterialConfig.face_shadow_day_tint: Option<[f32; 3]>` and
+  `face_shadow_night_tint: Option<[f32; 3]>` are optional Linear RGB `Face`
+  shadow colors. When either is set, the `Face` ramp color is replaced by a
+  soft tint factor interpolated between `[1, 1, 1]` and the day/night-blended
+  tint using the FaceSDF shadow factor; `None` (default) keeps the
+  `ramp_lut` path pixel-identical. An unset side is treated as `[1, 1, 1]`.
+- Both fields are optional, backward-compatible extensions to the v1 manifest
+  and glTF `extras.hoyo_npr` config.
+
+### Alpha modes
+
+- `AnimeMaterialConfig.alpha_mode: AnimeAlphaMode`:
+  - `Opaque` (default) — unchanged opaque behavior.
+  - `Mask(cutoff)` — enables `MAY_DISCARD` in prepass and main pass, discarding
+    fragments where `base_color.a * alpha_multiplier < cutoff`.
+  - `Blend` — transparent queue blending, outputting
+    `saturate(base_color.a * alpha_multiplier)`.
+- `AnimeMaterialConfig.alpha_multiplier` (default `1.0`) scales `base_color.a`
+  in `Mask` and `Blend` modes (useful when a texture's alpha is fully opaque
+  but the material needs overall translucency). Non-positive/non-finite values
+  fall back to `1.0`.
+- Builders `with_alpha_mode` and `with_alpha_multiplier` update both the config
+  and uniform payload.
+- glTF conversion parses `alphaMode` (`OPAQUE` / `MASK` / `BLEND`) and
+  `alphaCutoff` (default `0.5`); manifest entries may also specify
+  `alpha_mode` / `alpha_multiplier` / `alpha_cutoff`.
+
+### Eyebrow overlay settings
+
+- `AnimeEyebrowOverlaySettings { opacity: f32, double_sided: bool }` on an
+  `AnimeEyebrowOverlay` entity; defaults keep the debug-overlay behavior
+  (`opacity = 0.85`, single-sided / back-face culled).
+- When the entity also carries an `AnimeCharacterMaterial`, the overlay samples
+  the material's `base_color` texture (including vertex UV forwarding and
+  non-uniform eyebrow atlas layouts) and inherits `material.double_sided`
+  (`settings.double_sided || material.double_sided`).
+
+### ZZZ normal mapping
+
+- `ZzzHybridPbr` perturbs the world normal with the tangent-space normal map:
+  decode `xy * 2 - 1`, reconstruct `z = sqrt(max(1 - x² - y², 0))`, build a
+  Gram-Schmidt TBN using the vertex tangent and `tangent.w` handedness (with a
+  deterministic fallback tangent when tangents are absent/unusable), and
+  normalize. Near-neutral samples (`|xy| < 0.01`, including `[128, 128, 255]`)
+  are treated as exactly zero so flat normal maps preserve the ZZZ baseline
+  pixel-identically. The CPU reference is `zzz_decode_normal_sample` /
+  `zzz_apply_normal_map`.
+
+### Automatic `_SMOOTH_NORMAL` runtime fallback
+
+- `AnimeOutlinePlugin` runs an idempotent mesh check each frame: for any mesh
+  marked `AnimeOutline` that lacks a complete valid `w == 1` `_SMOOTH_NORMAL`
+  attribute, it generates the tangent-space smooth normals in place as an
+  independent `Float32x4` attribute (`_SMOOTH_NORMAL`).
+- The original `NORMAL` / `TANGENT` attributes are never overwritten; the weld
+  and area-weighted averaging rules are deterministic and shared with
+  `hoyo-npr-tools` / the Blender bake script. If a mesh has neither usable
+  tangents nor UVs, the fallback uses object-space smooth normals and emits the
+  stable `ANIME_SMOOTH_NORMAL_NO_BASIS` warning once without panicking.
+- Authored `_SMOOTH_NORMAL` attributes are still preferred when valid; invalid
+  or partial attributes are repaired by the same fallback path.
+
+## Known limitations and platform scope
+
+### `GltfLoader` duplicate-registration warning
+
+Bevy `0.20.1` keeps its `GltfLoader` private inside `GltfPlugin::finish()` and
+exposes no API to mutate or replace an already-registered loader.
+`AnimeAssetPlugin` must register a glTF loader configured with the
+`_SMOOTH_NORMAL` custom vertex attribute (both `_SMOOTH_NORMAL` and the
+stripped `SMOOTH_NORMAL` gltf-json spelling), so adding `AnimeCharacterPlugin`
+after `GltfPlugin` triggers Bevy's duplicate-loader `WARN` in
+`bevy_asset::server::loaders::AssetLoaders::push`. The newly registered loader
+becomes active and `_SMOOTH_NORMAL` loading works normally.
+
+Users who want zero warnings can configure the custom vertex attribute before
+adding `GltfPlugin`:
+
+```rust
+use bevy::{gltf::GltfPlugin, prelude::*};
+use bevy_hoyo_npr::{smooth_normal_attribute, SMOOTH_NORMAL_ATTRIBUTE_NAME};
+
+App::new().add_plugins(DefaultPlugins.set(
+    GltfPlugin::default()
+        // gltf-json strips one leading underscore from custom semantics, so
+        // register both the glTF spelling and the stripped lookup key.
+        .add_custom_vertex_attribute(SMOOTH_NORMAL_ATTRIBUTE_NAME, smooth_normal_attribute())
+        .add_custom_vertex_attribute("SMOOTH_NORMAL", smooth_normal_attribute()),
+));
+```
+
+### `AnimeDayNight` scope in ZZZ
+
+The ZZZ `256×25` 5×5 Ramp atlas contains a single curve group with no
+independent night rows. In `ZzzHybridPbr`, `AnimeDayNight.weight` only drives
+the optional `Face` `face_shadow_day_tint` / `face_shadow_night_tint`
+interpolation; `Body` / `Hair` / `Metal` ramp shading is intentionally
+unaffected. Apply global ZZZ night grading through `LogcLutPass` or by
+switching/replacing the `ramp_lut` texture instead of expecting
+`AnimeDayNight` to select ZZZ night rows.
+
+### Verified vs. unverified platforms
+
+- **Verified locally**: Windows 11 + Vulkan on an NVIDIA GeForce RTX 4090 for
+  the full offscreen GPU regression suite (see
+  [`docs/release_checklist.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/release_checklist.md)).
+- **Needs separate verification** (do not treat as passing):
+  - Web / WASM (`wasm32-unknown-unknown` compile and WebGPU browser runtime,
+    including `WebLow` and `ANIME_STENCIL_UNSUPPORTED` paths);
+  - Android / iOS mobile devices (`MobileMedium`, proxy hair shadows and mobile
+    GPU backends);
+  - macOS / Metal backend;
+  - DX12 full M4 baseline regression (only a historical DX12 offscreen smoke
+    was run; `m4_tier_*` baselines were not generated on DX12);
+  - uniform-buffer skinning path (`SKINS_USE_UNIFORM_BUFFERS`, used when
+    storage-buffer limits are low);
+  - optional Blender 5.2 headless smooth-normal bake script (`tools/blender/`).
 
 ## Workspace layout
 
@@ -107,27 +378,32 @@ cargo run --example quality_tiers -- --update-baselines
 
 ## Tools and specification documents
 
-- [`docs/architecture.md`](docs/architecture.md) — frozen module ownership,
-  material/plugin interfaces, render-stage order, quality matrix and feature
-  flags.
-- [`docs/asset_spec.md`](docs/asset_spec.md) — texture/glTF/Golden fixture
-  asset contract, `_SMOOTH_NORMAL` encoding and `.meta` conventions.
-- [`docs/quality_tiers.md`](docs/quality_tiers.md) — `AnimeQualityPreset`
-  matrix, `AnimeQualityFeatures` query API and per-module fallback switches.
-- [`docs/skein.md`](docs/skein.md) — glTF `extras.skein` / `BEVY_skein`
-  component injection and the registered Reflect type paths.
-- [`docs/release_checklist.md`](docs/release_checklist.md) — release gate,
-  CI offscreen GPU runner plan, verified platforms and known limitations.
-- [`crates/hoyo-npr-tools/README.md`](crates/hoyo-npr-tools/README.md) —
-  `hoyo-npr-tools` CLI (`sdf-build`, `texture-check`, `texture-pack`).
-- [`tools/blender/README.md`](tools/blender/README.md) — Blender 5.2 headless
-  smooth-normal bake script and self-test (requires a Blender 5.2 environment
-  to verify).
-- [`tests/README.md`](tests/README.md) — headless offscreen fixture, GPU test
-  inventory and platform verification notes.
+- [`docs/architecture.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/architecture.md)
+  — frozen module ownership, material/plugin interfaces, render-stage order,
+  quality matrix and feature flags.
+- [`docs/asset_spec.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/asset_spec.md)
+  — texture/glTF/Golden fixture asset contract, `_SMOOTH_NORMAL` encoding and
+  `.meta` conventions.
+- [`docs/quality_tiers.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/quality_tiers.md)
+  — `AnimeQualityPreset` matrix, `AnimeQualityFeatures` query API and
+  per-module fallback switches.
+- [`docs/skein.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/skein.md)
+  — glTF `extras.skein` / `BEVY_skein` component injection and the registered
+  Reflect type paths.
+- [`docs/release_checklist.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/release_checklist.md)
+  — release gate, CI offscreen GPU runner plan, verified platforms and known
+  limitations.
+- [`crates/hoyo-npr-tools/README.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/crates/hoyo-npr-tools/README.md)
+  — `hoyo-npr-tools` CLI (`sdf-build`, `texture-check`, `texture-pack`).
+- [`tools/blender/README.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/tools/blender/README.md)
+  — Blender 5.2 headless smooth-normal bake script and self-test (requires a
+  Blender 5.2 environment to verify).
+- [`tests/README.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/tests/README.md)
+  — headless offscreen fixture, GPU test inventory and platform verification
+  notes.
 
 Offline asset tooling quick commands (also see
-[`crates/hoyo-npr-tools/README.md`](crates/hoyo-npr-tools/README.md)):
+[`crates/hoyo-npr-tools/README.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/crates/hoyo-npr-tools/README.md)):
 
 ```powershell
 # Validate the Golden fixture manifest/textures (expects [] and exit code 0)
@@ -190,6 +466,8 @@ Outline and depth edge light quality controls:
   (`depth_min` / `depth_max`), `vertex_color_weight` (`Auto` resolves to
   vertex-color alpha for `GenshinClassic` and red for `ZzzHybridPbr`) and
   `z_bias`. Setting `enabled = false` (or a zero weight) skips the outline shell.
+  A per-material `outline_palette` override (see above) replaces the built-in
+  Genshin palette / ZZZ HSV formula.
 - Screen-space depth edge light: `AnimeCameraPreset` enables it on the camera
   and adds the prepass contract (`Msaa::Off`, `DepthPrepass`, `NormalPrepass`);
   `AnimeRenderFeatures { depth_edge_light, hair_shadow }` via
@@ -253,19 +531,43 @@ and Blender 5.2 remain **to be verified separately** in their own environments.
 - **LogC LUT post-processing** — `AnimePostProcessPlugin` / `LogcLutPass`
   (`src/post/`) runs before linear tonemapping when the camera has
   `Tonemapping::Linear` and `AnimeCameraPreset::logc_lut = Some(handle)`.
+  Mount `AnimePostProcessPlugin` explicitly alongside `AnimeCharacterPlugin`
+  when using it.
 - **6-slot budget and bindless** — `AnimeCharacterMaterial` stays at 6 texture
   and 6 sampler slots; bindless and forced non-bindless paths are covered by
   `tests/bindless_regression.rs`.
 - **Three-tier quality policy** — `AnimeQualityPreset::{PcHigh, MobileMedium,
   WebLow}` with `AnimeQualityFeatures`, documented in
-  [`docs/quality_tiers.md`](docs/quality_tiers.md) and demonstrated by
-  `examples/quality_tiers.rs` / `tests/quality_tiers.rs`.
+  [`docs/quality_tiers.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/quality_tiers.md)
+  and demonstrated by `examples/quality_tiers.rs` / `tests/quality_tiers.rs`.
 - **Offline tools** — `crates/hoyo-npr-tools` provides `sdf-build`,
   `texture-check` and `texture-pack`; `tools/blender/` contains the optional
   Blender 5.2 smooth-normal bake script (requires Blender 5.2 to verify).
 - **`skein` and Look-Dev** — the `skein` feature installs `SkeinPlugin`
   (`handle_brp = false`) for `extras.skein` / `BEVY_skein` injection; the `dev`
   feature compiles the Look-Dev panel (`examples/lookdev.rs`).
+
+## Real-model hardening fixes
+
+Real-model acceptance (`d073304`, `4200a3e`, `77b3cac`, `c47d38f`) added and
+fixed:
+
+- glTF `doubleSided` / `alphaMode` / `alphaCutoff` conversion, per-material
+  `double_sided`, `outline_palette` builder helpers and fixed outline color,
+  Genshin `256×20` ramp compatibility (two duplicated rows per logical row);
+- depth-tested screen-space hair mask and face/hair material controls
+  (`hair_shininess`, optional `face_shadow_day_tint` /
+  `face_shadow_night_tint`);
+- ZZZ tangent-space normal mapping with neutral-sample and fallback-tangent
+  safeguards, textured eyebrow overlay with `AnimeEyebrowOverlaySettings`
+  opacity / double-sided inheritance, and vertex-UV forwarding for non-uniform
+  eyebrow atlases;
+- automatic runtime `_SMOOTH_NORMAL` fallback for outline meshes without valid
+  authored smooth normals;
+- release-prep cleanup: fixed `logc_lut` rustdoc intra-doc link and redundant
+  `Core3d` set-hierarchy edge warning, hid the internal `MultiphaseProbePlugin`
+  surface from public docs while keeping `tests/multiphase_probe.rs` compiling,
+  and completed crate-level rustdoc, README and CHANGELOG.
 
 ## Verification
 
@@ -285,13 +587,15 @@ From the repository root (PowerShell):
 The default CPU gate intentionally does not repeat `cargo check`: `clippy
 --all-targets --all-features` already type-checks every target. The full CPU
 and GPU gates must not run in parallel; see
-[`docs/release_checklist.md`](docs/release_checklist.md) for the release
-verification record and platform limitations.
+[`docs/release_checklist.md`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/docs/release_checklist.md)
+for the release verification record and platform limitations.
 
 ## License and attribution
 
 Licensed under either of **MIT OR Apache-2.0**, at your option (see
-[`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE)).
+[`LICENSE-MIT`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/LICENSE-MIT)
+and
+[`LICENSE-APACHE`](https://github.com/Hoyo-Dev/bevy-hoyo-npr/blob/main/LICENSE-APACHE)).
 
 The architecture and asset workflow take conceptual inspiration from the
 community project [`PaoloESAN/gacha-setup`](https://github.com/PaoloESAN/gacha-setup)

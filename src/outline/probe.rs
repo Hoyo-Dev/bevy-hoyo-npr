@@ -4,11 +4,11 @@
 //! face passes without touching the production plugin composition root:
 //!
 //! - It registers a custom binned render phase ([`MultiphaseProbePhase`]) whose
-//!   pipelines are specialized from [`MeshPipeline`], so vertex buffer layouts,
+//!   pipelines are specialized from `MeshPipeline`, so vertex buffer layouts,
 //!   view/skin/morph bind group layouts and the built-in WESL skinning/morph
 //!   modules are reused instead of re-declared.
-//! - The pass runs in `Core3d` after [`Core3dSystems::MainPass`] (and before
-//!   [`Core3dSystems::EarlyPostProcess`]), sharing the main depth attachment.
+//! - The pass runs in `Core3d` after `Core3dSystems::MainPass` (and before
+//!   `Core3dSystems::EarlyPostProcess`), sharing the main depth attachment.
 //! - It extrudes the selected meshes along their world-space normals and paints
 //!   a high-contrast magenta debug color so pose/morph changes are easy to
 //!   observe in offscreen captures.
@@ -16,6 +16,11 @@
 //! The plugin is mounted directly by `tests/multiphase_probe.rs` so it does not
 //! interfere with `AnimeCharacterPlugin` / `MinimalPlugins` smoke tests or
 //! concurrently developed material work.
+//!
+//! This is an **internal stage probe**: it is not part of the stable public
+//! API and may move behind a feature flag or become `pub(crate)` in a later
+//! release. Its symbols are `#[doc(hidden)]` so they do not appear in public
+//! API docs while the integration test still compiles against them.
 
 use std::{collections::HashMap, ops::Range};
 
@@ -60,13 +65,22 @@ use bevy::{
 };
 
 /// Logical embedded path of the probe outline shader.
+///
+/// Internal stage probe: not stable public API (see module docs).
+#[doc(hidden)]
 pub const MULTIPHASE_PROBE_SHADER_PATH: &str =
     "embedded://bevy_hoyo_npr/shaders/multiphase_probe.wesl";
 
 /// Debug color written by the probe outline pass (linear magenta).
+///
+/// Internal stage probe: not stable public API (see module docs).
+#[doc(hidden)]
 pub const MULTIPHASE_PROBE_DEBUG_COLOR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 
 /// Marker component selecting meshes drawn by the custom probe phase.
+///
+/// Internal stage probe: not stable public API (see module docs).
+#[doc(hidden)]
 #[derive(Component, Debug, Clone, Copy, Default, Reflect)]
 #[reflect(Component, Default)]
 pub struct MultiphaseProbe;
@@ -75,6 +89,8 @@ pub struct MultiphaseProbe;
 ///
 /// Add this plugin directly to a headless rendering app in tests. It is
 /// intentionally not part of [`crate::AnimeCharacterPlugin`].
+/// Internal stage probe: not stable public API (see module docs).
+#[doc(hidden)]
 #[derive(Default)]
 pub struct MultiphaseProbePlugin;
 
@@ -148,6 +164,9 @@ struct MultiphaseProbePipeline {
 
 /// Batch-set key for the probe phase, mirroring `Opaque3d`'s key shape so the
 /// GPU preprocessing and mesh bind group preparation paths can reuse it.
+///
+/// Internal stage probe: not stable public API (see module docs).
+#[doc(hidden)]
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MultiphaseProbeBatchSetKey {
     /// Specialized probe pipeline.
@@ -165,6 +184,9 @@ impl PhaseItemBatchSetKey for MultiphaseProbeBatchSetKey {
 }
 
 /// Bin key for the probe phase.
+///
+/// Internal stage probe: not stable public API (see module docs).
+#[doc(hidden)]
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MultiphaseProbeBinKey {
     /// Mesh asset id.
@@ -172,6 +194,9 @@ pub struct MultiphaseProbeBinKey {
 }
 
 /// Custom binned render phase item for the post-`MainPass` probe pass.
+///
+/// Internal stage probe: not stable public API (see module docs).
+#[doc(hidden)]
 pub struct MultiphaseProbePhase {
     /// Batch set key.
     pub batch_set_key: MultiphaseProbeBatchSetKey,
